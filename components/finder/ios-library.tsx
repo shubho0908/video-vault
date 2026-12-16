@@ -7,6 +7,7 @@ import { ChevronLeft, ChevronRight, FolderPlus, Inbox, Layers, Plus } from "luci
 
 import { SmallFolder } from "./icons";
 import { entryPreview } from "./entry-preview";
+import { bus } from "./lib-bus";
 import { newEntryHref, thumb, type LibEntry, type Location, type useLibrary } from "./library";
 
 type Lib = ReturnType<typeof useLibrary>;
@@ -90,8 +91,14 @@ export function IosLibrary({ lib }: { lib: Lib }) {
         <Link
           href={`/entries/${e.id}`}
           prefetch={false}
-          onPointerDown={() => router.prefetch(`/entries/${e.id}`)}
-          onClick={() => entryPreview.set({ id: e.id, title: e.title, topic: e.topic, youtubeId: e.youtubeId })}
+          onPointerDown={() => e.id.startsWith("tmp-e-") || router.prefetch(`/entries/${e.id}`)}
+          onClick={ev => {
+            entryPreview.set({ id: e.id, title: e.title, topic: e.topic, youtubeId: e.youtubeId });
+            // Still being saved: open it once the server has it instead of navigating to a page that does not exist yet.
+            if (!e.id.startsWith("tmp-e-")) return;
+            ev.preventDefault();
+            void bus.serverId(e.id).then(rid => rid && router.push(`/entries/${rid}`));
+          }}
           className="fx-ios-row"
           style={{ flex: 1, textDecoration: "none", color: "inherit" }}
         >

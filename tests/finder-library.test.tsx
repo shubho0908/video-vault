@@ -2,7 +2,7 @@
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/actions", () => ({
   createFolderAction: vi.fn(),
@@ -35,6 +35,7 @@ function mount(commands: Parameters<typeof useLibrary>[1]) {
   return () => lib;
 }
 const ok = async () => ({ ok: true });
+afterEach(() => bus.get().added.forEach(e => bus.drop(e.id)));
 
 describe("optimistic folder creation", () => {
   it("shows the folder immediately, confirms with a success notification", async () => {
@@ -90,6 +91,112 @@ describe("optimistic folder creation", () => {
     await act(async () => get().place("b", null, "f1"));
     expect(get().data.memberships).toEqual(initial.memberships);
     expect(notify.get().map(n => n.title)).toEqual(["Couldn’t Move Video"]);
+  });
+});
+
+const deferred = <T,>() => {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>(r => (resolve = r));
+  return { promise, resolve };
+};
+const cmds = (place: ReturnType<typeof vi.fn>) => ({ create: vi.fn(), rename: vi.fn(), remove: vi.fn(), place: place as never });
+
+describe("moving an entry that was just created, before the dashboard refresh lands", () => {
+  it("moving it to another folder removes it from the folder it was created in", async () => {
+    const gate = deferred<{ ok: boolean }>();
+    const place = vi.fn(() => gate.promise);
+    const get = mount(cmds(place));
+    act(() => bus.add({ id: "new1", title: "N", topic: "t", youtubeId: "yn", folderId: "f1" }));
+    expect(get().entriesIn("f1").map(e => e.id)).toEqual(["a", "new1"]);
+    await act(async () => get().place("new1", "f1", "f2"));
+    expect(get().entriesIn("f1").map(e => e.id)).toEqual(["a"]);
+    expect(get().entriesIn("f2").map(e => e.id)).toEqual(["new1"]);
+    await act(async () => gate.resolve({ ok: true }));
+    expect(get().entriesIn("f1").map(e => e.id)).toEqual(["a"]);
+    expect(get().entriesIn("f2").map(e => e.id)).toEqual(["new1"]);
+    expect(get().data.entries.filter(e => e.id === "new1")).toHaveLength(1);
+    expect(place).toHaveBeenCalledWith({ entryId: "new1", fromId: "f1", toId: "f2" });
+    act(() => bus.drop("new1"));
+  });
+
+  it("Remove from Folder leaves it unfiled, during and after the request", async () => {
+    const gate = deferred<{ ok: boolean }>();
+    const get = mount(cmds(vi.fn(() => gate.promise)));
+    act(() => bus.add({ id: "new2", title: "N", topic: "t", youtubeId: "yn", folderId: "f2" }));
+    await act(async () => get().place("new2", "f2", null));
+    expect(get().entriesIn("unfiled").map(e => e.id)).toEqual(["b", "new2"]);
+    await act(async () => gate.resolve({ ok: true }));
+    expect(get().entriesIn("unfiled").map(e => e.id)).toEqual(["b", "new2"]);
+    expect(get().entriesIn("f2")).toEqual([]);
+    act(() => bus.drop("new2"));
+  });
+
+  it("a failed move restores the original folder", async () => {
+    notify.clear();
+    const get = mount(cmds(vi.fn(async () => ({ ok: false, error: "rejected for new3" }))));
+    act(() => bus.add({ id: "new3", title: "N", topic: "t", youtubeId: "yn", folderId: "f1" }));
+    await act(async () => get().place("new3", "f1", "f2"));
+    expect(get().entriesIn("f1").map(e => e.id)).toContain("new3");
+    expect(get().entriesIn("f2")).toEqual([]);
+    expect(notify.get().map(n => n.title)).toEqual(["Couldn’t Move Video"]);
+    act(() => bus.drop("new3"));
+  });
+
+  it("an entry still being saved can be moved: the server call waits and uses the saved id", async () => {
+    const save = deferred<string | null>();
+    const place = vi.fn(ok);
+    const get = mount(cmds(place));
+    act(() => bus.add({ id: "tmp-e-x", title: "N", topic: "t", youtubeId: "yn", folderId: "f1" }, save.promise));
+    await act(async () => get().place("tmp-e-x", "f1", "f2"));
+    expect(get().entriesIn("f2").map(e => e.id)).toEqual(["tmp-e-x"]);
+    expect(get().entriesIn("f1").map(e => e.id)).toEqual(["a"]);
+    expect(place).not.toHaveBeenCalled();
+    await act(async () => (bus.settle("tmp-e-x", "real-9"), save.resolve("real-9")));
+    expect(place).toHaveBeenCalledWith({ entryId: "real-9", fromId: "f1", toId: "f2" });
+    expect(get().entriesIn("f2").map(e => e.id)).toEqual(["real-9"]);
+    expect(get().entriesIn("f1").map(e => e.id)).toEqual(["a"]);
+    expect(get().data.entries.filter(e => e.title === "N")).toHaveLength(1);
+    act(() => bus.drop("real-9"));
+  });
+
+  it("if the save fails there is nothing to move: no server call and no extra banner", async () => {
+    notify.clear();
+    const save = deferred<string | null>();
+    const place = vi.fn(ok);
+    const get = mount(cmds(place));
+    act(() => bus.add({ id: "tmp-e-y", title: "N", topic: "t", youtubeId: "yn", folderId: "f1" }, save.promise));
+    await act(async () => get().place("tmp-e-y", "f1", "f2"));
+    await act(async () => (bus.drop("tmp-e-y"), save.resolve(null)));
+    expect(place).not.toHaveBeenCalled();
+    expect(notify.get()).toHaveLength(0);
+    expect(get().data.entries.map(e => e.id)).toEqual(["a", "b"]);
+    expect(get().data.memberships).toEqual(initial.memberships);
+  });
+
+  it("sends moves to the server strictly in the order they were made", async () => {
+    const gates = [deferred<{ ok: boolean }>(), deferred<{ ok: boolean }>()];
+    const calls: string[] = [];
+    const place = vi.fn((input: { toId: string | null }) => {
+      calls.push(String(input.toId));
+      return gates[calls.length - 1].promise;
+    });
+    const get = mount(cmds(place));
+    await act(async () => get().place("b", null, "f1"));
+    await act(async () => get().place("b", "f1", "f2"));
+    expect(calls).toEqual(["f1"]);
+    await act(async () => gates[0].resolve({ ok: true }));
+    expect(calls).toEqual(["f1", "f2"]);
+    await act(async () => gates[1].resolve({ ok: true }));
+    expect(get().entriesIn("f2").map(e => e.id)).toEqual(["b"]);
+    expect(get().entriesIn("f1").map(e => e.id)).toEqual(["a"]);
+  });
+
+  it("deleting the folder an entry was created in does not leave it ghost-filed", async () => {
+    const get = mount({ ...cmds(vi.fn(ok)), remove: vi.fn(ok) });
+    act(() => bus.add({ id: "new4", title: "N", topic: "t", youtubeId: "yn", folderId: "f2" }));
+    await act(async () => get().deleteFolder("f2"));
+    expect(get().entriesIn("unfiled").map(e => e.id)).toContain("new4");
+    act(() => bus.drop("new4"));
   });
 });
 

@@ -191,13 +191,13 @@ export async function renameFolderAction(
 
 export async function placeEntryAction(input: {
   entryId: string;
-  fromId: string | null;
+  fromIds: string[];
   toId: string | null;
 }): Promise<ActionResult> {
   try {
     const session = await requireOwner({ fresh: true });
     await placeEntry(session.user.id, input);
-    for (const id of [input.fromId, input.toId])
+    for (const id of [...(input.fromIds ?? []), input.toId])
       if (id) updateTag(playlistTag(session.user.id, id));
     updateTag(ownerPlaylistsTag(session.user.id));
     revalidatePath("/dashboard");

@@ -25,14 +25,17 @@ export type LibraryData = {
   memberships: Membership[];
 };
 export const DEFAULT_FOLDER_NAME = "untitled folder";
-export type Location = "all" | "unfiled" | (string & {});
+// "root": the Library top level (folders + videos that are in no folder). "all": every video, flat, wherever
+// it is filed. "unfiled": only videos in no folder. Anything else is a folder id.
+export type Location = "root" | "all" | "unfiled" | (string & {});
+export const isFolderLoc = (loc: Location | null | undefined): loc is string => !!loc && loc !== "root" && loc !== "all" && loc !== "unfiled";
 
 // `silent`: the failure was already reported elsewhere (e.g. the folder was never created); roll back without a second banner.
 type Result = { ok: boolean; error?: string; silent?: boolean };
 type Commands = {
   create: (name: string) => Promise<{ ok: boolean; id?: string; error?: string }>;
   rename: (id: string, name: string) => Promise<Result>;
-  place: (input: { entryId: string; fromId: string | null; toId: string | null }) => Promise<Result>;
+  place: (input: { entryId: string; fromIds: string[]; toId: string | null }) => Promise<Result>;
   remove: (id: string) => Promise<Result>;
 };
 
@@ -125,7 +128,7 @@ export function useLibrary(initial: LibraryData, commands: Commands = serverComm
   const entriesIn = useCallback(
     (loc: Location) => {
       if (loc === "all") return data.entries;
-      if (loc === "unfiled") return data.entries.filter(e => !filedIds.has(e.id));
+      if (loc === "root" || loc === "unfiled") return data.entries.filter(e => !filedIds.has(e.id));
       const ids = byFolder.get(loc);
       return ids ? data.entries.filter(e => ids.has(e.id)) : [];
     },
@@ -190,14 +193,16 @@ export function useLibrary(initial: LibraryData, commands: Commands = serverComm
       "Couldn’t Delete Folder"
     );
 
-  const place = (entryId: string, fromId: string | null, toId: string | null) => {
+  /** Take an entry out of `from` (one folder, several, or none) and put it in `toId`; null = back to the Library root. */
+  const place = (entryId: string, from: string | readonly string[] | null, toId: string | null) => {
+    const fromIds = (from === null ? [] : typeof from === "string" ? [from] : [...new Set(from)]).filter(f => f !== toId);
     // An entry still being saved is known by its optimistic id until the server answers; resolve it lazily.
     const apply = (d: LibraryData): LibraryData => {
       const id = bus.canon(entryId);
       return {
         ...d,
         memberships: [
-          ...d.memberships.filter(m => !(fromId && fromId !== toId && m.playlistId === fromId && m.entryId === id)),
+          ...d.memberships.filter(m => !(m.entryId === id && fromIds.includes(m.playlistId))),
           ...(toId && !d.memberships.some(m => m.playlistId === toId && m.entryId === id) ? [{ playlistId: toId, entryId: id }] : []),
         ],
       };
@@ -205,11 +210,12 @@ export function useLibrary(initial: LibraryData, commands: Commands = serverComm
     run(
       apply,
       async () => {
-        const [entry, from, to] = await Promise.all([bus.serverId(entryId), fromId ? serverId(fromId) : null, toId ? serverId(toId) : null]);
+        const [entry, froms, to] = await Promise.all([bus.serverId(entryId), Promise.all(fromIds.map(serverId)), toId ? serverId(toId) : null]);
         // The entry's save failed (already reported), so there is nothing to move.
         if (!entry) return failMissing;
-        if ((fromId && from === fromId && fromId.startsWith("tmp-")) || (toId && to === toId && toId.startsWith("tmp-"))) return failMissing;
-        return commands.place({ entryId: entry, fromId: from, toId: to });
+        // A folder that was never created cannot be a source or a target.
+        if (froms.some(f => f.startsWith("tmp-")) || (to !== null && to.startsWith("tmp-"))) return failMissing;
+        return commands.place({ entryId: entry, fromIds: froms, toId: to });
       },
       "Couldn’t Move Video",
       // Commit pending entries too: once the entry is in confirmed state its new placement cannot be undone
@@ -218,24 +224,39 @@ export function useLibrary(initial: LibraryData, commands: Commands = serverComm
     );
   };
 
+  /**
+   * Move (or, with `copy`, add) an entry to a folder; `toId` null sends it back to the Library root.
+   * `view` is where the user is looking: a folder view moves the entry out of that folder only, while a
+   * collection view (All Videos, search) is not a place, so a move there takes the entry out of every folder
+   * it is in. Returns whether anything changed (false = already exactly there, no request sent).
+   */
+  const move = (entryId: string, toId: string | null, view: Location, copy = false): boolean => {
+    const id = bus.canon(entryId);
+    const mine = data.memberships.filter(m => m.entryId === id).map(m => m.playlistId);
+    const taken = copy ? [] : (isFolderLoc(view) ? [view] : mine).filter(f => f !== toId && mine.includes(f));
+    if (toId ? mine.includes(toId) && !taken.length : !taken.length) return false;
+    place(entryId, taken, toId);
+    return true;
+  };
+
   // Server id for a folder the UI may still know by its optimistic id; null while it has none (unsaved or failed).
   const folderServerId = useCallback(
     async (loc: Location): Promise<string | null> => {
-      if (loc === "all" || loc === "unfiled") return null;
+      if (!isFolderLoc(loc)) return null;
       const sid = await serverId(loc);
       return sid.startsWith("tmp-") ? null : sid;
     },
     [serverId]
   );
   const folderParam = useCallback(
-    (loc: Location): string | null => (loc === "all" || loc === "unfiled" ? null : (real.current.get(loc) ?? (loc.startsWith("tmp-") ? null : loc))),
+    (loc: Location): string | null => (!isFolderLoc(loc) ? null : (real.current.get(loc) ?? (loc.startsWith("tmp-") ? null : loc))),
     []
   );
-  const pendingFolder = useCallback((loc: Location) => loc.startsWith("tmp-") && !real.current.has(loc), []);
+  const pendingFolder = useCallback((loc: Location) => isFolderLoc(loc) && loc.startsWith("tmp-") && !real.current.has(loc), []);
 
   const clearError = useCallback(() => setError(null), []);
 
-  return { data, error, clearError, entriesIn, createFolder, renameFolder, deleteFolder, place, folderServerId, folderParam, pendingFolder };
+  return { data, error, clearError, entriesIn, createFolder, renameFolder, deleteFolder, place, move, folderServerId, folderParam, pendingFolder };
 }
 
 export const newEntryHref = (folderId: string | null) =>

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Layers, Inbox } from "lucide-react";
+import { Layers, Library } from "lucide-react";
 
 import { authClient } from "@/lib/auth-client";
 import { SFChevronLeft, SFChevronRight, SFGrid, SFList, SFFolderPlus, SFSearch } from "./sf";
@@ -18,7 +18,7 @@ import { BatteryGlyph, BatteryPanel, ControlCenter, ControlGlyph, DatePanel, Dim
 import { entryPreview } from "./entry-preview";
 import { ShortcutsOverlay } from "./shortcuts";
 import { bus } from "./lib-bus";
-import { DEFAULT_FOLDER_NAME, newEntryHref, thumb, type LibEntry, type Location, type useLibrary } from "./library";
+import { DEFAULT_FOLDER_NAME, isFolderLoc, newEntryHref, thumb, type LibEntry, type Location, type useLibrary } from "./library";
 
 type Lib = ReturnType<typeof useLibrary>;
 type Sel = { kind: "folder" | "entry"; id: string } | null;
@@ -154,7 +154,7 @@ function MenuList({ items, close }: { items: MenuItem[]; close: () => void }) {
 export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
   const router = useRouter();
   const { resolvedTheme, setTheme } = useTheme();
-  const { data, entriesIn, createFolder, renameFolder, deleteFolder, place, folderServerId, folderParam, pendingFolder } = lib;
+  const { data, entriesIn, createFolder, renameFolder, deleteFolder, move, folderServerId, folderParam, pendingFolder } = lib;
   const wm = useWindowManager();
   const [panel, setPanel] = useState<Panel>(null);
   const [menuX, setMenuX] = useState(0);
@@ -168,7 +168,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
   const [keys, setKeys] = useState<null | "sheet" | "hold">(null);
   const [modal, setModal] = useState<null | "about" | "logout" | "sleep" | "shutdown">(null);
   const battery = useBattery();
-  const [loc, setLoc] = useState<Location>("all");
+  const [loc, setLoc] = useState<Location>("root");
   const [history, setHistory] = useState<{ back: Location[]; fwd: Location[] }>({ back: [], fwd: [] });
   const [view, setView] = useState<"icons" | "list">("icons");
   const [sel, setSel] = useState<Sel>(null);
@@ -209,12 +209,13 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
     (setHistory({ back: [...history.back, loc], fwd: history.fwd.slice(1) }), setLoc(history.fwd[0]), setSel(null));
 
   const folderName = (id: Location) =>
-    id === "all" ? "All Videos" : id === "unfiled" ? "Unfiled" : data.folders.find(f => f.id === id)?.name ?? "Folder";
-  const inRoot = loc === "all";
+    id === "root" ? "Library" : id === "all" ? "All Videos" : id === "unfiled" ? "Unfiled" : data.folders.find(f => f.id === id)?.name ?? "Folder";
+  const inRoot = loc === "root";
   const q = query.trim().toLowerCase();
   const entries = useMemo(
-    () => entriesIn(loc === "all" ? "all" : loc).filter(e => !q || e.title.toLowerCase().includes(q) || e.topic.toLowerCase().includes(q)),
-    [entriesIn, loc, q]
+    // The Library shows only videos that are in no folder, but searching it looks through everything.
+    () => entriesIn(inRoot && q ? "all" : loc).filter(e => !q || e.title.toLowerCase().includes(q) || e.topic.toLowerCase().includes(q)),
+    [entriesIn, loc, q, inRoot]
   );
   const folders = useMemo(() => (inRoot ? data.folders.filter(f => !q || f.name.toLowerCase().includes(q)) : []), [inRoot, data.folders, q]);
   const counts = useMemo(() => {
@@ -223,7 +224,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
     return m;
   }, [data.memberships]);
 
-  // New entries are created in the folder being viewed; All Videos and Unfiled create at the root.
+  // New entries are created in the folder being viewed; the Library, All Videos and Unfiled create at the root.
   const newEntryLink = newEntryHref(folderParam(loc));
   const openNewEntry = () => {
     if (!pendingFolder(loc)) return router.push(newEntryLink);
@@ -233,7 +234,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
   const newFolder = useCallback(async () => {
     const id = await createFolder(DEFAULT_FOLDER_NAME);
     if (id) {
-      if (!inRoot) go("all");
+      if (!inRoot) go("root");
       setSel({ kind: "folder", id });
       setRenaming(id);
     }
@@ -245,11 +246,9 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
     else openEntry(sel.id);
   };
 
+  // Move (or, with `copy`, add) an entry to a folder; `toId` null sends it back to the Library root.
   const moveTo = (entryId: string, toId: string | null, copy = false) => {
-    const from = loc !== "all" && loc !== "unfiled" ? loc : null;
-    // Dropping where the entry already is (or removing from a folder it is not in) changes nothing: skip the request.
-    if (toId ? data.memberships.some(m => m.playlistId === toId && m.entryId === entryId) && (copy || !from || from === toId) : !from) return;
-    place(entryId, copy ? null : from, toId);
+    if (move(entryId, toId, loc, copy) && !copy) setSel(s => (s?.kind === "entry" && s.id === entryId && isFolderLoc(loc) ? null : s));
   };
   const dropOnFolder = useStable((entryId: string, folderId: string, copy: boolean) => moveTo(entryId, folderId, copy));
 
@@ -346,7 +345,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
           { label: "Edit Notes", run: () => openEntry(s.id, true) },
           "sep",
           ...data.folders.map(f => ({ label: `Move to ${f.name}`, run: () => moveTo(s.id, f.id) } as MenuItem)),
-          { label: "Remove from Folder", disabled: loc === "all" || loc === "unfiled", run: () => moveTo(s.id, null) },
+          { label: "Remove from Folder", disabled: !data.memberships.some(m => m.entryId === s.id), run: () => moveTo(s.id, null) },
         ];
 
   const menus: Record<string, MenuItem[]> = {
@@ -367,8 +366,8 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
       { label: "Back", keys: "⌘[", disabled: !history.back.length, run: back },
       { label: "Forward", keys: "⌘]", disabled: !history.fwd.length, run: fwd },
       "sep",
+      { label: "Library", run: () => go("root") },
       { label: "All Videos", run: () => go("all") },
-      { label: "Unfiled", run: () => go("unfiled") },
     ],
     Window: [
       { label: "Minimize", keys: "⌘M", run: () => wm.minimize(wm.front) },
@@ -415,7 +414,6 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
   };
   const barMenus = wm.front === "finder" ? menus : otherMenus;
 
-  const isDefaultView = loc === "unfiled";
 
   return (
     <div className="fx fx-desktop" onPointerDown={e => (setMenuBar(null), setCtx(null), setPanel(null), (e.target as HTMLElement).closest(".fx-window,.fx-dock") || wm.focus("finder"))}>
@@ -469,10 +467,11 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
           <aside className="fx-sidebar" onPointerDown={dragWindow}>
             <div>
               <div className="fx-side-h">Favorites</div>
-              {(["all", "unfiled"] as const).map(id => (
-                <button key={id} className="fx-side-row" aria-current={loc === id} onClick={() => go(id)} {...dropTarget(id === "unfiled" && loc !== "all" && loc !== "unfiled", eid => moveTo(eid, null))}>
-                  {id === "all" ? <Layers size={16} /> : <Inbox size={16} />}
-                  <span>{id === "all" ? "All Videos" : "Unfiled"}</span>
+              {(["root", "all"] as const).map(id => (
+                // Dropping on Library takes a video out of its folder(s) and back to the top level.
+                <button key={id} className="fx-side-row" aria-current={loc === id} onClick={() => go(id)} {...dropTarget(id === "root" && loc !== "root", eid => moveTo(eid, null))}>
+                  {id === "root" ? <Library size={16} /> : <Layers size={16} />}
+                  <span>{id === "root" ? "Library" : "All Videos"}</span>
                 </button>
               ))}
             </div>
@@ -523,7 +522,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
               }}
             >
               {!folders.length && !entries.length ? (
-                <div className="fx-empty">{q ? "No Results" : isDefaultView ? "Everything is in a folder" : "This folder is empty"}</div>
+                <div className="fx-empty">{q ? "No Results" : inRoot ? "Nothing here yet" : loc === "all" ? "No videos yet" : "This folder is empty"}</div>
               ) : view === "icons" ? (
                 <div className="fx-grid" role="listbox" aria-label={folderName(loc)} onPointerDown={e => e.target === e.currentTarget && setSel(null)}>
                   {folders.map(f => {
@@ -649,10 +648,10 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
           <div className="fx-sheet fx-glass" onClick={e => e.stopPropagation()}>
             <FolderIcon size={48} id="cf" />
             <h3 style={{ margin: "10px 0 4px", fontSize: 13 }}>Delete “{folderName(confirm)}”?</h3>
-            <p style={{ margin: "0 0 14px", color: "var(--fx-label-2)", fontSize: 11 }}>The videos stay in All Videos. Only the folder is removed.</p>
+            <p style={{ margin: "0 0 14px", color: "var(--fx-label-2)", fontSize: 11 }}>The videos move back to the Library. Only the folder is removed.</p>
             <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
               <button className="fx-btn" onClick={() => setConfirm(null)}>Cancel</button>
-              <button className="fx-btn primary" onClick={() => (deleteFolder(confirm), setConfirm(null), loc === confirm && go("all"))}>Delete</button>
+              <button className="fx-btn primary" onClick={() => (deleteFolder(confirm), setConfirm(null), loc === confirm && go("root"))}>Delete</button>
             </div>
           </div>
         </div>
@@ -689,11 +688,11 @@ const SearchGlyph = () => (
 
 const DesktopIcons = memo(function DesktopIcons({ folders, onOpen, onDropEntry }: { folders: { id: string; name: string }[]; onOpen: (id: string) => void; onDropEntry: (entryId: string, folderId: string, copy: boolean) => void }) {
   const [sel, setSel] = useState<string | null>(null);
-  const list = [{ id: "all", name: "All Videos" }, ...folders.slice(0, 4)];
+  const list = [{ id: "root", name: "Library" }, ...folders.slice(0, 4)];
   return (
     <div className="fx-deskicons" onPointerDown={e => (e.stopPropagation(), setSel(null))}>
       {list.map(f => (
-        <div key={f.id} className="fx-item" role="button" tabIndex={0} aria-selected={sel === f.id} onPointerDown={e => (e.stopPropagation(), setSel(f.id))} onDoubleClick={() => onOpen(f.id)} onKeyDown={e => e.key === "Enter" && onOpen(f.id)} {...dropTarget(f.id !== "all", (eid, copy) => onDropEntry(eid, f.id, copy))}>
+        <div key={f.id} className="fx-item" role="button" tabIndex={0} aria-selected={sel === f.id} onPointerDown={e => (e.stopPropagation(), setSel(f.id))} onDoubleClick={() => onOpen(f.id)} onKeyDown={e => e.key === "Enter" && onOpen(f.id)} {...dropTarget(f.id !== "root", (eid, copy) => onDropEntry(eid, f.id, copy))}>
           <div className="ic"><FolderIcon id={`d${f.id.slice(0, 6)}`} /></div>
           <span className="nm">{f.name}</span>
         </div>

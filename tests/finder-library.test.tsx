@@ -115,7 +115,7 @@ describe("moving an entry that was just created, before the dashboard refresh la
     expect(get().entriesIn("f1").map(e => e.id)).toEqual(["a"]);
     expect(get().entriesIn("f2").map(e => e.id)).toEqual(["new1"]);
     expect(get().data.entries.filter(e => e.id === "new1")).toHaveLength(1);
-    expect(place).toHaveBeenCalledWith({ entryId: "new1", fromId: "f1", toId: "f2" });
+    expect(place).toHaveBeenCalledWith({ entryId: "new1", fromIds: ["f1"], toId: "f2" });
     act(() => bus.drop("new1"));
   });
 
@@ -152,7 +152,7 @@ describe("moving an entry that was just created, before the dashboard refresh la
     expect(get().entriesIn("f1").map(e => e.id)).toEqual(["a"]);
     expect(place).not.toHaveBeenCalled();
     await act(async () => (bus.settle("tmp-e-x", "real-9"), save.resolve("real-9")));
-    expect(place).toHaveBeenCalledWith({ entryId: "real-9", fromId: "f1", toId: "f2" });
+    expect(place).toHaveBeenCalledWith({ entryId: "real-9", fromIds: ["f1"], toId: "f2" });
     expect(get().entriesIn("f2").map(e => e.id)).toEqual(["real-9"]);
     expect(get().entriesIn("f1").map(e => e.id)).toEqual(["a"]);
     expect(get().data.entries.filter(e => e.title === "N")).toHaveLength(1);
@@ -176,7 +176,7 @@ describe("moving an entry that was just created, before the dashboard refresh la
   it("sends moves to the server strictly in the order they were made", async () => {
     const gates = [deferred<{ ok: boolean }>(), deferred<{ ok: boolean }>()];
     const calls: string[] = [];
-    const place = vi.fn((input: { toId: string | null }) => {
+    const place = vi.fn((input: { toId: string | null; fromIds: string[] }) => {
       calls.push(String(input.toId));
       return gates[calls.length - 1].promise;
     });
@@ -246,7 +246,7 @@ describe("finder library", () => {
     const place = vi.fn(ok);
     const get = mount({ create: vi.fn(), rename: vi.fn(), remove: vi.fn(), place });
     await act(async () => get().place("a", "f1", "f2"));
-    expect(place).toHaveBeenCalledWith({ entryId: "a", fromId: "f1", toId: "f2" });
+    expect(place).toHaveBeenCalledWith({ entryId: "a", fromIds: ["f1"], toId: "f2" });
     expect(get().data.memberships).toEqual([{ playlistId: "f2", entryId: "a" }]);
     expect(get().entriesIn("unfiled").map(e => e.id)).toEqual(["b"]);
   });
@@ -310,5 +310,87 @@ describe("finder library", () => {
     await act(async () => failIt({ ok: false, error: "x" }));
     expect(get().data.folders.find(f => f.id === "f2")?.name).toBe("Dos");
     expect(get().data.memberships).toEqual(initial.memberships);
+  });
+});
+
+describe("moving between views (the Library is the root, All Videos is a flat collection)", () => {
+  const twice: LibraryData = { ...initial, memberships: [{ playlistId: "f1", entryId: "a" }, { playlistId: "f2", entryId: "a" }] };
+  const mountWith = (data: LibraryData, place: ReturnType<typeof vi.fn>) => {
+    let lib!: ReturnType<typeof useLibrary>;
+    const Probe = () => ((lib = useLibrary(data, cmds(place))), null);
+    act(() => createRoot(document.createElement("div")).render(createElement(Probe)));
+    return () => lib;
+  };
+
+  it("a filed video is not at the root, but is in its folder and in All Videos", () => {
+    const get = mount(cmds(vi.fn(ok)));
+    expect(get().entriesIn("root").map(e => e.id)).toEqual(["b"]);
+    expect(get().entriesIn("all").map(e => e.id)).toEqual(["a", "b"]);
+    expect(get().entriesIn("f1").map(e => e.id)).toEqual(["a"]);
+  });
+
+  it("dropping a root video into a folder removes it from the root at once", async () => {
+    const gate = deferred<{ ok: boolean }>();
+    const place = vi.fn(() => gate.promise);
+    const get = mount(cmds(place));
+    await act(async () => void get().move("b", "f2", "root"));
+    expect(get().entriesIn("root")).toEqual([]);
+    expect(get().entriesIn("f2").map(e => e.id)).toEqual(["b"]);
+    await act(async () => gate.resolve({ ok: true }));
+    expect(get().entriesIn("root")).toEqual([]);
+    expect(place).toHaveBeenCalledWith({ entryId: "b", fromIds: [], toId: "f2" });
+  });
+
+  it("from a folder view a move leaves only that folder; copy keeps every folder", async () => {
+    const place = vi.fn(ok);
+    const get = mountWith(twice, place);
+    await act(async () => void get().move("a", null, "f1"));
+    expect(place).toHaveBeenLastCalledWith({ entryId: "a", fromIds: ["f1"], toId: null });
+    expect(get().data.memberships).toEqual([{ playlistId: "f2", entryId: "a" }]);
+    place.mockClear();
+    const get2 = mountWith(initial, place);
+    await act(async () => void get2().move("a", "f2", "f1", true));
+    expect(place).toHaveBeenLastCalledWith({ entryId: "a", fromIds: [], toId: "f2" });
+    expect(get2().data.memberships).toHaveLength(2);
+  });
+
+  it("from All Videos or search a move leaves EVERY folder in one atomic request", async () => {
+    const place = vi.fn(ok);
+    const get = mountWith(twice, place);
+    await act(async () => void get().move("a", null, "all"));
+    expect(place).toHaveBeenCalledTimes(1);
+    expect(place).toHaveBeenCalledWith({ entryId: "a", fromIds: ["f1", "f2"], toId: null });
+    expect(get().entriesIn("root").map(e => e.id)).toEqual(["a", "b"]);
+    place.mockClear();
+    const get2 = mountWith({ ...twice, folders: [...twice.folders, { id: "f3", name: "Three" }] }, place);
+    await act(async () => void get2().move("a", "f3", "all"));
+    expect(place).toHaveBeenCalledWith({ entryId: "a", fromIds: ["f1", "f2"], toId: "f3" });
+    expect(get2().data.memberships).toEqual([{ playlistId: "f3", entryId: "a" }]);
+  });
+
+  it("does nothing, and sends nothing, when the entry is already exactly there", async () => {
+    const place = vi.fn(ok);
+    const get = mount(cmds(place));
+    expect(get().move("a", "f1", "f1")).toBe(false);
+    expect(get().move("a", "f1", "root")).toBe(false);
+    expect(get().move("b", null, "root")).toBe(false);
+    expect(get().move("b", null, "f1")).toBe(false);
+    expect(place).not.toHaveBeenCalled();
+  });
+
+  it("moving between two folders that both already hold it still removes the source", async () => {
+    const place = vi.fn(ok);
+    const get = mountWith(twice, place);
+    await act(async () => void get().move("a", "f2", "f1"));
+    expect(place).toHaveBeenCalledWith({ entryId: "a", fromIds: ["f1"], toId: "f2" });
+    expect(get().data.memberships).toEqual([{ playlistId: "f2", entryId: "a" }]);
+  });
+
+  it("a failed multi-folder move restores every membership with a single banner", async () => {
+    notify.clear();
+    const get = mountWith(twice, vi.fn(async () => ({ ok: false, error: "multi-move rejected" })));
+    await act(async () => void get().move("a", null, "all"));
+    expect(get().data.memberships).toEqual(twice.memberships);
+    expect(notify.get().map(n => n.title)).toEqual(["Couldn’t Move Video"]);
   });
 });

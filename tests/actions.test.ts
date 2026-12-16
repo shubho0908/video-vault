@@ -81,12 +81,44 @@ describe("protected journal server actions", () => {
     const result = await saveEntryAction(null, entryInput);
 
     expect(result).toEqual({ ok: true, id: "entry-1" });
-    expect(mocks.createEntry).toHaveBeenCalledWith("owner-1", entryInput);
+    expect(mocks.createEntry).toHaveBeenCalledWith("owner-1", entryInput, null);
     expect(mocks.updateTag).toHaveBeenCalledWith("journal:owner-1:entries");
     expect(mocks.updateTag).toHaveBeenCalledWith("journal:owner-1:playlists");
     expect(mocks.updateTag).toHaveBeenCalledWith(
       "journal:owner-1:entry:entry-1"
     );
+  });
+
+  it("files a new entry into the requested folder and refreshes that folder", async () => {
+    const folder = "6f1c1a52-8a7e-4f43-9d3b-2f5b0c9d1e11";
+    mocks.requireOwner.mockResolvedValueOnce({ user: { id: "owner-1" } });
+    mocks.createEntry.mockResolvedValueOnce({ id: "entry-1" });
+
+    const result = await saveEntryAction(null, entryInput, folder);
+
+    expect(result).toEqual({ ok: true, id: "entry-1" });
+    expect(mocks.createEntry).toHaveBeenCalledWith("owner-1", entryInput, folder);
+    expect(mocks.updateTag).toHaveBeenCalledWith(`journal:owner-1:playlist:${folder}`);
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(`/playlists/${folder}`);
+  });
+
+  it("rejects a malformed folder id before creating anything", async () => {
+    mocks.requireOwner.mockResolvedValueOnce({ user: { id: "owner-1" } });
+
+    const result = await saveEntryAction(null, entryInput, "not-a-uuid");
+
+    expect(result.ok).toBe(false);
+    expect(mocks.createEntry).not.toHaveBeenCalled();
+  });
+
+  it("ignores a folder id when editing an existing entry", async () => {
+    mocks.requireOwner.mockResolvedValueOnce({ user: { id: "owner-1" } });
+    mocks.updateEntry.mockResolvedValueOnce({ id: "entry-1" });
+
+    await saveEntryAction("entry-1", entryInput, "6f1c1a52-8a7e-4f43-9d3b-2f5b0c9d1e11");
+
+    expect(mocks.updateEntry).toHaveBeenCalledWith("owner-1", "entry-1", entryInput);
+    expect(mocks.createEntry).not.toHaveBeenCalled();
   });
 
   it("blocks a signed-in non-owner before a save mutation runs", async () => {

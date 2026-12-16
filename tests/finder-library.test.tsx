@@ -11,7 +11,9 @@ vi.mock("@/app/actions", () => ({
   renameFolderAction: vi.fn(),
 }));
 
-import { useLibrary, type LibraryData } from "@/components/finder/library";
+import { bus } from "@/components/finder/lib-bus";
+import { notify } from "@/components/finder/notify";
+import { newEntryHref, useLibrary, type LibraryData } from "@/components/finder/library";
 
 const initial: LibraryData = {
   entries: [
@@ -33,6 +35,104 @@ function mount(commands: Parameters<typeof useLibrary>[1]) {
   return () => lib;
 }
 const ok = async () => ({ ok: true });
+
+describe("optimistic folder creation", () => {
+  it("shows the folder immediately, confirms with a success notification", async () => {
+    notify.clear();
+    let resolve!: (v: { ok: boolean; id: string }) => void;
+    const create = vi.fn(() => new Promise<{ ok: boolean; id: string }>(r => (resolve = r)));
+    const get = mount({ create, rename: vi.fn(), remove: vi.fn(), place: vi.fn(ok) });
+    await act(async () => void get().createFolder("Algorithms"));
+    expect(get().data.folders.map(f => f.name)).toContain("Algorithms");
+    expect(notify.get()).toHaveLength(0);
+    await act(async () => resolve({ ok: true, id: "real" }));
+    expect(get().data.folders.map(f => f.name)).toContain("Algorithms");
+    expect(notify.get().map(n => [n.kind, n.title])).toEqual([["success", "Folder Created"]]);
+  });
+
+  it("rolls the folder back and notifies when the server rejects it", async () => {
+    notify.clear();
+    const create = vi.fn(async () => ({ ok: false, id: undefined, error: "A playlist with that name already exists." }));
+    const get = mount({ create, rename: vi.fn(), remove: vi.fn(), place: vi.fn(ok) });
+    await act(async () => void get().createFolder("Dup"));
+    expect(get().data.folders.map(f => f.name)).toEqual(["One", "Two"]);
+    expect(notify.get().map(n => [n.kind, n.title, n.body])).toEqual([["error", "Couldn’t Create Folder", "A playlist with that name already exists."]]);
+  });
+
+  it("drops follow-up actions on a folder that failed to create without a second banner", async () => {
+    notify.clear();
+    const create = vi.fn(async () => ({ ok: false, id: undefined, error: "nope" }));
+    const rename = vi.fn();
+    const place = vi.fn();
+    const get = mount({ create, rename, remove: vi.fn(), place });
+    let tmp = "";
+    await act(async () => void (tmp = await get().createFolder("Dup")));
+    await act(async () => get().renameFolder(tmp, "Renamed"));
+    await act(async () => get().place("a", null, tmp));
+    expect(rename).not.toHaveBeenCalled();
+    expect(place).not.toHaveBeenCalled();
+    expect(get().data.folders.map(f => f.name)).toEqual(["One", "Two"]);
+    expect(get().entriesIn("unfiled").map(e => e.id)).toEqual(["b"]);
+    expect(notify.get().map(n => n.title)).toEqual(["Couldn’t Create Folder"]);
+  });
+
+  it("names an untitled folder generically in the success banner", async () => {
+    notify.clear();
+    const get = mount({ create: vi.fn(async () => ({ ok: true, id: "r" })), rename: vi.fn(), remove: vi.fn(), place: vi.fn(ok) });
+    await act(async () => void get().createFolder("untitled folder"));
+    expect(notify.get()[0].body).toBe("A new folder was added to your library.");
+  });
+
+  it("rolls back a failed move and reports it", async () => {
+    notify.clear();
+    const place = vi.fn(async () => ({ ok: false, error: "nope" }));
+    const get = mount({ create: vi.fn(), rename: vi.fn(), remove: vi.fn(), place });
+    await act(async () => get().place("b", null, "f1"));
+    expect(get().data.memberships).toEqual(initial.memberships);
+    expect(notify.get().map(n => n.title)).toEqual(["Couldn’t Move Video"]);
+  });
+});
+
+describe("new entry placement", () => {
+  it("builds the creation link for a folder and for the root", () => {
+    expect(newEntryHref(null)).toBe("/entries/new");
+    expect(newEntryHref("f1")).toBe("/entries/new?folder=f1");
+  });
+
+  it("files a pending entry into its folder immediately", () => {
+    const get = mount({ create: vi.fn(), rename: vi.fn(), remove: vi.fn(), place: vi.fn(ok) });
+    act(() => bus.add({ id: "tmp-e-1", title: "N", topic: "t", youtubeId: "yn", folderId: "f2" }));
+    expect(get().entriesIn("f2").map(e => e.id)).toEqual(["tmp-e-1"]);
+    expect(get().entriesIn("unfiled").map(e => e.id)).toEqual(["b"]);
+    act(() => bus.drop("tmp-e-1"));
+  });
+
+  it("keeps a root entry unfiled", () => {
+    const get = mount({ create: vi.fn(), rename: vi.fn(), remove: vi.fn(), place: vi.fn(ok) });
+    act(() => bus.add({ id: "tmp-e-2", title: "R", topic: "t", youtubeId: "yr" }));
+    expect(get().entriesIn("unfiled").map(e => e.id)).toContain("tmp-e-2");
+    act(() => bus.drop("tmp-e-2"));
+  });
+
+  it("resolves an optimistic folder to its server id, or none while unsaved", async () => {
+    let resolve!: (v: { ok: boolean; id: string }) => void;
+    const create = vi.fn(() => new Promise<{ ok: boolean; id: string }>(r => (resolve = r)));
+    const get = mount({ create, rename: vi.fn(), remove: vi.fn(), place: vi.fn(ok) });
+    let tmp = "";
+    await act(async () => void (tmp = await get().createFolder("New")));
+    expect(get().folderParam(tmp)).toBeNull();
+    expect(get().pendingFolder(tmp)).toBe(true);
+    expect(get().folderParam("f1")).toBe("f1");
+    expect(get().folderParam("all")).toBeNull();
+    const server = get().folderServerId(tmp);
+    await act(async () => resolve({ ok: true, id: "real-1" }));
+    expect(await server).toBe("real-1");
+    expect(get().folderParam(tmp)).toBe("real-1");
+    act(() => bus.add({ id: "tmp-e-3", title: "X", topic: "t", youtubeId: "yx", folderId: "real-1" }));
+    expect(get().entriesIn(tmp).map(e => e.id)).toEqual(["tmp-e-3"]);
+    act(() => bus.drop("tmp-e-3"));
+  });
+});
 
 describe("finder library", () => {
   it("moves an entry between folders and keeps unfiled in sync", async () => {

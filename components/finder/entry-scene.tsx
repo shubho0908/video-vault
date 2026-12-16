@@ -134,23 +134,26 @@ export function EntryScene({ mode: initialMode, entry, images, standalone, folde
     const vals = values;
     const ytId = getYouTubeVideoId(vals.youtubeUrl);
     if (!entry) {
-      const tmp = `tmp-e-${Date.now().toString(36)}`;
-      bus.add({ id: tmp, title: vals.title.trim(), topic: vals.topic.trim(), youtubeId: ytId ?? "", folderId: folder?.id });
+      const tmp = `tmp-e-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const added = { id: tmp, title: vals.title.trim(), topic: vals.topic.trim(), youtubeId: ytId ?? "", folderId: folder?.id };
       void leave();
-      saveEntryAction(null, vals, folder?.id ?? null)
+      const done = saveEntryAction(null, vals, folder?.id ?? null)
         .catch(() => ({ ok: false as const, error: "Something went wrong." }))
-        .then(res => {
+        .then((res): string | null => {
           if (res.ok && res.id) {
             bus.settle(tmp, res.id);
             try { sessionStorage.removeItem(DRAFT); } catch {}
             router.refresh();
             notify.success("Entry Created", `“${vals.title.trim()}” was added to ${folder ? `“${folder.name}”` : "your library"}.`);
-          } else {
-            bus.drop(tmp);
-            try { sessionStorage.setItem(DRAFT, JSON.stringify(vals)); } catch {}
-            notify.error("Couldn’t Create Entry", `${"error" in res && res.error ? res.error : "Please try again."} Your draft was kept. Open New Entry to continue.`);
+            return res.id;
           }
+          bus.drop(tmp);
+          try { sessionStorage.setItem(DRAFT, JSON.stringify(vals)); } catch {}
+          notify.error("Couldn’t Create Entry", `${"error" in res && res.error ? res.error : "Please try again."} Your draft was kept. Open New Entry to continue.`);
+          return null;
         });
+      // Lets moves queued against the optimistic id wait for (and then follow) the saved entry.
+      bus.add(added, done);
       return;
     }
     bus.patch(entry.id, { title: vals.title.trim(), topic: vals.topic.trim(), ...(ytId ? { youtubeId: ytId } : {}) });

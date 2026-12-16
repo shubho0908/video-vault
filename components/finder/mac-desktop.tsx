@@ -17,6 +17,7 @@ import { NotesApp } from "./notes-app";
 import { BatteryGlyph, BatteryPanel, ControlCenter, ControlGlyph, DatePanel, Dimmer, MenuClock, Popover, Spotlight, WifiGlyph, WifiPanel, useBattery, type Panel } from "./status";
 import { entryPreview } from "./entry-preview";
 import { ShortcutsOverlay } from "./shortcuts";
+import { bus } from "./lib-bus";
 import { DEFAULT_FOLDER_NAME, newEntryHref, thumb, type LibEntry, type Location, type useLibrary } from "./library";
 
 type Lib = ReturnType<typeof useLibrary>;
@@ -144,8 +145,13 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
   const openEntry = useCallback(
     (id: string, edit = false) => {
       const e = data.entries.find(x => x.id === id);
-      entryPreview.set(e ? { id: e.id, title: e.title, topic: e.topic, youtubeId: e.youtubeId } : null);
-      router.push(`/entries/${id}${edit ? "/edit" : ""}`);
+      const go = (rid: string) => {
+        entryPreview.set(e ? { id: rid, title: e.title, topic: e.topic, youtubeId: e.youtubeId } : null);
+        router.push(`/entries/${rid}${edit ? "/edit" : ""}`);
+      };
+      // An entry that is still being saved has no page yet; open it as soon as the server has it.
+      if (id.startsWith("tmp-e-")) void bus.serverId(id).then(rid => rid && go(rid));
+      else go(id);
     },
     [data.entries, router]
   );
@@ -266,7 +272,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
   useEffect(() => {
     act.current = {
       focus: id => (wm.focus("finder"), setSel({ kind: "entry", id })),
-      select: id => (setSel({ kind: "entry", id }), router.prefetch(`/entries/${id}`)),
+      select: id => (setSel({ kind: "entry", id }), id.startsWith("tmp-e-") || router.prefetch(`/entries/${id}`)),
       open: id => openEntry(id),
       menu: (id, x, y) => (setSel({ kind: "entry", id }), setCtx({ x, y, items: itemMenu({ kind: "entry", id }) })),
       dragStart: (id, dt) => (dt.setData(DRAG, id), (dt.effectAllowed = "copyMove"), setDragId(id)),

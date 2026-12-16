@@ -9,6 +9,7 @@ import {
   renameFolderAction,
 } from "@/app/actions";
 import { bus } from "./lib-bus";
+import { notify } from "./notify";
 
 export type LibEntry = {
   id: string;
@@ -23,9 +24,11 @@ export type LibraryData = {
   folders: LibFolder[];
   memberships: Membership[];
 };
+export const DEFAULT_FOLDER_NAME = "untitled folder";
 export type Location = "all" | "unfiled" | (string & {});
 
-type Result = { ok: boolean; error?: string };
+// `silent`: the failure was already reported elsewhere (e.g. the folder was never created); roll back without a second banner.
+type Result = { ok: boolean; error?: string; silent?: boolean };
 type Commands = {
   create: (name: string) => Promise<{ ok: boolean; id?: string; error?: string }>;
   rename: (id: string, name: string) => Promise<Result>;
@@ -68,24 +71,38 @@ export function useLibrary(initial: LibraryData, commands: Commands = serverComm
   const data = useMemo(() => {
     const folded = ops.reduce((d, o) => o.apply(d), base);
     const seen = new Set(folded.entries.map(e => e.id));
+    const added = shared.added.filter(e => !seen.has(e.id));
     const entries = [
       ...folded.entries.filter(e => !shared.removed.has(e.id)).map(e => (shared.patched[e.id] ? { ...e, ...shared.patched[e.id] } : e)),
-      ...shared.added.filter(e => !seen.has(e.id)),
+      ...added,
     ];
-    return { ...folded, entries };
+    // An entry created inside a folder is filed there immediately, before the server round trip finishes.
+    const folderIds = new Set(folded.folders.map(f => f.id));
+    const filed = added.flatMap(e => {
+      const playlistId = e.folderId && (ui.current.get(e.folderId) ?? e.folderId);
+      return playlistId && folderIds.has(playlistId) ? [{ playlistId, entryId: e.id }] : [];
+    });
+    return { ...folded, entries, memberships: filed.length ? [...folded.memberships, ...filed] : folded.memberships };
   }, [base, ops, shared]);
 
-  const run = useCallback((apply: Op["apply"], call: () => Promise<Result>) => {
+  // Every failed mutation is rolled back (its op is dropped) and reported as a notification.
+  const fail = useCallback((title: string, message?: string) => {
+    const text = message || "Something went wrong. Please try again.";
+    setError(text);
+    notify.error(title, text);
+  }, []);
+
+  const run = useCallback((apply: Op["apply"], call: () => Promise<Result>, failTitle: string) => {
     const op: Op = { apply };
     setOps(o => [...o, op]);
     call()
-      .catch(() => ({ ok: false, error: "Something went wrong." }))
+      .catch((): Result => ({ ok: false }))
       .then(res => {
         if (res.ok) setBase(apply);
-        else setError(res.error ?? "Something went wrong.");
+        else if (!res.silent) fail(failTitle, res.error);
         setOps(o => o.filter(x => x !== op));
       });
-  }, []);
+  }, [fail]);
 
   const serverId = useCallback(async (id: string) => (await creating.current.get(id)) ?? real.current.get(id) ?? id, []);
 
@@ -120,22 +137,25 @@ export function useLibrary(initial: LibraryData, commands: Commands = serverComm
             ui.current.set(res.id, id);
             return res.id;
           }
-          setError(res.error ?? "Could not create the folder.");
+          fail("Couldn’t Create Folder", res.error ?? `“${name}” was not created. Please try again.`);
           return null;
         });
       creating.current.set(id, pending);
       const op: Op = { apply: add };
       setOps(o => [...o, op]);
       pending.then(rid => {
-        if (rid) setBase(add);
+        if (rid) {
+          setBase(add);
+          notify.success("Folder Created", name === DEFAULT_FOLDER_NAME ? "A new folder was added to your library." : `“${name}” was added to your library.`);
+        }
         setOps(o => o.filter(x => x !== op));
       });
       return id;
     },
-    [commands]
+    [commands, fail]
   );
 
-  const failMissing = { ok: false, error: "The folder was not created." } as const;
+  const failMissing = { ok: false, error: "The folder was not created.", silent: true } as const;
 
   const renameFolder = (id: string, name: string) =>
     run(
@@ -143,7 +163,8 @@ export function useLibrary(initial: LibraryData, commands: Commands = serverComm
       async () => {
         const sid = await serverId(id);
         return sid === id && id.startsWith("tmp-") ? failMissing : commands.rename(sid, name);
-      }
+      },
+      "Couldn’t Rename Folder"
     );
 
   const deleteFolder = (id: string) =>
@@ -156,7 +177,8 @@ export function useLibrary(initial: LibraryData, commands: Commands = serverComm
       async () => {
         const sid = await serverId(id);
         return sid === id && id.startsWith("tmp-") ? failMissing : commands.remove(sid);
-      }
+      },
+      "Couldn’t Delete Folder"
     );
 
   const place = (entryId: string, fromId: string | null, toId: string | null) =>
@@ -172,13 +194,32 @@ export function useLibrary(initial: LibraryData, commands: Commands = serverComm
         const [from, to] = await Promise.all([fromId ? serverId(fromId) : null, toId ? serverId(toId) : null]);
         if ((fromId && from === fromId && fromId.startsWith("tmp-")) || (toId && to === toId && toId.startsWith("tmp-"))) return failMissing;
         return commands.place({ entryId, fromId: from, toId: to });
-      }
+      },
+      "Couldn’t Move Video"
     );
 
-  const clearError = useCallback(() => (setError(null), bus.clearError()), []);
+  // Server id for a folder the UI may still know by its optimistic id; null while it has none (unsaved or failed).
+  const folderServerId = useCallback(
+    async (loc: Location): Promise<string | null> => {
+      if (loc === "all" || loc === "unfiled") return null;
+      const sid = await serverId(loc);
+      return sid.startsWith("tmp-") ? null : sid;
+    },
+    [serverId]
+  );
+  const folderParam = useCallback(
+    (loc: Location): string | null => (loc === "all" || loc === "unfiled" ? null : (real.current.get(loc) ?? (loc.startsWith("tmp-") ? null : loc))),
+    []
+  );
+  const pendingFolder = useCallback((loc: Location) => loc.startsWith("tmp-") && !real.current.has(loc), []);
 
-  return { data, error: error ?? shared.error, clearError, entriesIn, createFolder, renameFolder, deleteFolder, place };
+  const clearError = useCallback(() => setError(null), []);
+
+  return { data, error, clearError, entriesIn, createFolder, renameFolder, deleteFolder, place, folderServerId, folderParam, pendingFolder };
 }
+
+export const newEntryHref = (folderId: string | null) =>
+  folderId ? `/entries/new?folder=${encodeURIComponent(folderId)}` : "/entries/new";
 
 export const thumb = (youtubeId: string) =>
   `https://i.ytimg.com/vi/${youtubeId}/mqdefault.jpg`;

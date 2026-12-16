@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => {
   const imageJoin = vi.fn(() => ({ where: imageWhere }));
   const imageFrom = vi.fn(() => ({ innerJoin: imageJoin }));
   const select = vi.fn();
+  const batch = vi.fn();
   const deleteReturning = vi.fn();
   const deleteWhere = vi.fn(() => ({ returning: deleteReturning }));
   const remove = vi.fn(() => ({ where: deleteWhere }));
@@ -35,6 +36,7 @@ const mocks = vi.hoisted(() => {
     imageJoin,
     imageFrom,
     select,
+    batch,
     deleteReturning,
     deleteWhere,
     remove,
@@ -47,6 +49,7 @@ vi.mock("@/lib/db", () => ({
     update: mocks.update,
     select: mocks.select,
     delete: mocks.remove,
+    batch: mocks.batch,
   },
 }));
 
@@ -78,6 +81,50 @@ describe("owner-scoped journal writes", () => {
         title: input.title,
       })
     );
+  });
+
+  it("files a new entry into an owned folder in a single batch", async () => {
+    mocks.select.mockReturnValueOnce({
+      from: () => ({ where: () => ({ limit: async () => [{ id: "folder-1" }] }) }),
+    });
+    mocks.values.mockReturnValueOnce({ returning: () => "entry-insert" } as never);
+    mocks.values.mockReturnValueOnce("membership-insert" as never);
+    mocks.batch.mockResolvedValueOnce([[{ id: "entry-1" }], undefined]);
+
+    const created = await createEntry("owner-1", input, "folder-1");
+
+    expect(created.id).toBe("entry-1");
+    expect(mocks.batch).toHaveBeenCalledWith(["entry-insert", "membership-insert"]);
+    expect(mocks.values).toHaveBeenLastCalledWith(
+      expect.objectContaining({ playlistId: "folder-1" })
+    );
+  });
+
+  it("reports a folder deleted mid-save as not found and rolls back the entry", async () => {
+    mocks.select.mockReturnValueOnce({
+      from: () => ({ where: () => ({ limit: async () => [{ id: "folder-1" }] }) }),
+    });
+    mocks.batch.mockRejectedValueOnce(Object.assign(new Error("fk"), { code: "23503" }));
+
+    await expect(createEntry("owner-1", input, "folder-1")).rejects.toThrow("folder was not found");
+  });
+
+  it("surfaces unrelated database failures unchanged", async () => {
+    mocks.select.mockReturnValueOnce({
+      from: () => ({ where: () => ({ limit: async () => [{ id: "folder-1" }] }) }),
+    });
+    mocks.batch.mockRejectedValueOnce(new Error("connection reset"));
+
+    await expect(createEntry("owner-1", input, "folder-1")).rejects.toThrow("connection reset");
+  });
+
+  it("refuses a folder the owner does not have without writing the entry", async () => {
+    mocks.select.mockReturnValueOnce({
+      from: () => ({ where: () => ({ limit: async () => [] }) }),
+    });
+
+    await expect(createEntry("owner-1", input, "someone-elses")).rejects.toThrow("folder was not found");
+    expect(mocks.batch).not.toHaveBeenCalled();
   });
 
   it("updates only through the owner-constrained branch and returns the updated entry", async () => {

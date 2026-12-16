@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath, updateTag } from "next/cache";
+import { z } from "zod";
 
 import {
   entryTag,
@@ -30,24 +31,43 @@ import { requireOwner } from "@/lib/session";
 type ActionResult =
   { ok: true; id?: string; signedUrl?: string } | { ok: false; error: string };
 
+const GENERIC_ERROR = "Something went wrong. Please try again.";
+
+// Show validation and domain errors verbatim, but never leak SQL or driver details to the client.
 function messageFromError(error: unknown) {
-  return error instanceof Error
-    ? error.message
-    : "Something went wrong. Please try again.";
+  if (error instanceof z.ZodError)
+    return error.issues[0]?.message ?? GENERIC_ERROR;
+  if (!(error instanceof Error)) return GENERIC_ERROR;
+  const internal =
+    "cause" in error || "code" in error || /^Failed query/i.test(error.message);
+  if (internal) {
+    console.error(error);
+    return GENERIC_ERROR;
+  }
+  return error.message;
 }
 
+const folderIdSchema = z.string().uuid().nullish();
+
+// `folderId` only applies when creating: it files the new entry into that folder atomically.
 export async function saveEntryAction(
   entryId: string | null,
-  input: unknown
+  input: unknown,
+  folderId?: string | null
 ): Promise<ActionResult> {
   try {
     const session = await requireOwner({ fresh: true });
     const values = entryInputSchema.parse(input);
+    const folder = entryId ? null : (folderIdSchema.parse(folderId) ?? null);
     const entry = entryId
       ? await updateEntry(session.user.id, entryId, values)
-      : await createEntry(session.user.id, values);
+      : await createEntry(session.user.id, values, folder);
     updateTag(ownerEntriesTag(session.user.id));
     updateTag(ownerPlaylistsTag(session.user.id));
+    if (folder) {
+      updateTag(playlistTag(session.user.id, folder));
+      revalidatePath(`/playlists/${folder}`);
+    }
     updateTag(entryTag(session.user.id, entry.id));
     revalidatePath("/dashboard");
     revalidatePath(`/entries/${entry.id}`);

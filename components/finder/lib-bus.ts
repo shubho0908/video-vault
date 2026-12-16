@@ -1,7 +1,8 @@
 import type { LibEntry } from "./library";
 
-type S = { added: LibEntry[]; removed: ReadonlySet<string>; patched: Record<string, Partial<LibEntry>>; error: string | null };
-const empty: S = { added: [], removed: new Set(), patched: {}, error: null };
+export type AddedEntry = LibEntry & { folderId?: string };
+type S = { added: AddedEntry[]; removed: ReadonlySet<string>; patched: Record<string, Partial<LibEntry>> };
+const empty: S = { added: [], removed: new Set(), patched: {} };
 let s: S = empty;
 const subs = new Set<() => void>();
 const set = (n: Partial<S>) => {
@@ -12,7 +13,7 @@ const set = (n: Partial<S>) => {
 export const bus = {
   get: () => s,
   subscribe: (f: () => void) => (subs.add(f), () => void subs.delete(f)),
-  add: (e: LibEntry) => set({ added: [...s.added.filter(x => x.id !== e.id), e] }),
+  add: (e: AddedEntry) => set({ added: [...s.added.filter(x => x.id !== e.id), e] }),
   settle: (tmp: string, id: string) => set({ added: s.added.map(x => (x.id === tmp ? { ...x, id } : x)) }),
   drop: (id: string) => set({ added: s.added.filter(x => x.id !== id) }),
   remove: (id: string) => set({ removed: new Set(s.removed).add(id) }),
@@ -26,8 +27,6 @@ export const bus = {
     const { [id]: _drop, ...rest } = s.patched;
     set({ patched: rest });
   },
-  fail: (error: string) => set({ error }),
-  clearError: () => s.error && set({ error: null }),
   prune: (entries: LibEntry[]) => {
     if (s === empty || (!s.added.length && !s.removed.size && !Object.keys(s.patched).length)) return;
     const ids = new Set(entries.map(e => e.id));

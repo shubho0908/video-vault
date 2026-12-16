@@ -7,7 +7,7 @@ import { ChevronLeft, ChevronRight, FolderPlus, Inbox, Layers, Plus } from "luci
 
 import { SmallFolder } from "./icons";
 import { entryPreview } from "./entry-preview";
-import { thumb, type LibEntry, type Location, type useLibrary } from "./library";
+import { newEntryHref, thumb, type LibEntry, type Location, type useLibrary } from "./library";
 
 type Lib = ReturnType<typeof useLibrary>;
 type Sheet = { kind: "new" } | { kind: "rename"; id: string } | { kind: "entry"; entry: LibEntry } | null;
@@ -60,7 +60,7 @@ function BottomSheet({ children, close }: { children: React.ReactNode; close: ()
 }
 
 export function IosLibrary({ lib }: { lib: Lib }) {
-  const { data, entriesIn, createFolder, renameFolder, deleteFolder, place } = lib;
+  const { data, entriesIn, createFolder, renameFolder, deleteFolder, place, folderServerId, folderParam, pendingFolder } = lib;
   const router = useRouter();
   const [stack, setStack] = useState<Location[]>([]);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -103,6 +103,12 @@ export function IosLibrary({ lib }: { lib: Lib }) {
     ));
 
   const folderLoc = loc && loc !== "all" && loc !== "unfiled" ? loc : null;
+  const newEntryLink = (target: Location | null) => newEntryHref(target ? folderParam(target) : null);
+  const newEntryClick = (target: Location | null) => (e: React.MouseEvent) => {
+    if (!target || !pendingFolder(target)) return;
+    e.preventDefault();
+    void folderServerId(target).then(id => router.push(newEntryHref(id)));
+  };
   const title = !loc ? (tab === "library" ? "Library" : "Unfiled") : loc === "unfiled" ? "Unfiled" : data.folders.find(f => f.id === loc)?.name ?? "Folder";
 
   return (
@@ -138,7 +144,10 @@ export function IosLibrary({ lib }: { lib: Lib }) {
         >
           <div className="fx-ios-nav">
             <button className="fx-ios-btn fx-glass" onClick={pop}><ChevronLeft size={22} />Library</button>
-            {folderLoc && <button className="fx-ios-btn fx-glass" onClick={() => setSheet({ kind: "rename", id: folderLoc })}>Edit</button>}
+            <div style={{ display: "flex", gap: 8 }}>
+              <Link href={newEntryLink(loc)} onClick={newEntryClick(loc)} className="fx-ios-btn fx-glass" aria-label="New entry"><Plus size={22} /></Link>
+              {folderLoc && <button className="fx-ios-btn fx-glass" onClick={() => setSheet({ kind: "rename", id: folderLoc })}>Edit</button>}
+            </div>
           </div>
           <h1 className="fx-ios-large">{title}</h1>
           {here.length ? (
@@ -179,7 +188,6 @@ export function IosLibrary({ lib }: { lib: Lib }) {
           <button className="fx-ios-act sec" onClick={() => setSheet(null)}>Cancel</button>
         </BottomSheet>
       )}
-      {lib.error && <div className="fx-toast fx-glass" style={{ bottom: 100 }} role="alert" onClick={lib.clearError}>{lib.error}</div>}
     </div>
   );
 }

@@ -80,6 +80,9 @@ function mountDesktop() {
     createFolder: vi.fn(),
     deleteFolder: vi.fn(),
     place: vi.fn(),
+    folderParam: (loc: string) => (loc === "all" || loc === "unfiled" ? null : loc),
+    pendingFolder: () => false,
+    folderServerId: vi.fn(),
     error: null,
     clearError: vi.fn(),
   } as unknown as ReturnType<typeof useLibrary>;
@@ -169,4 +172,18 @@ it("stops Dock frames when settled and resumes on pointer movement", () => {
   expect(container.querySelector<HTMLElement>("[data-di]")!.style.width).toBe(
     "54px"
   );
+});
+
+it("creates new entries in the folder being viewed and at the root otherwise", () => {
+  mountDesktop();
+  const link = () => container.querySelector<HTMLAnchorElement>('a[aria-label="New Entry"]')!;
+  expect(link().getAttribute("href")).toBe("/entries/new");
+  key(document.body, "n", true);
+  expect(push).toHaveBeenLastCalledWith("/entries/new");
+
+  const folder = [...container.querySelectorAll<HTMLElement>(".fx-item")].find(el => el.textContent === "One" && el.querySelector(".ic svg"))!;
+  act(() => void folder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(link().getAttribute("href")).toBe("/entries/new?folder=folder");
+  key(document.body, "n", true);
+  expect(push).toHaveBeenLastCalledWith("/entries/new?folder=folder");
 });

@@ -10,6 +10,7 @@ import "./finder.css";
 import { IosHome } from "./ios-home";
 import { MacDesktop } from "./mac-desktop";
 import { useLibrary, type LibraryData } from "./library";
+import { Notifications } from "./notifications";
 
 
 // Server components cannot refresh cookies; warm the session cache through the client endpoint.
@@ -30,5 +31,10 @@ export function FinderApp({ initial, userName }: { initial: LibraryData; userNam
   const lib = useLibrary(initial);
   useSessionCacheWarmer();
   if (desktop === null) return <div className="fx fx-desktop" />;
-  return desktop ? <MacDesktop lib={lib} userName={userName} /> : <IosHome lib={lib} userName={userName} />;
+  return (
+    <>
+      {desktop ? <MacDesktop lib={lib} userName={userName} /> : <IosHome lib={lib} userName={userName} />}
+      <Notifications placement={desktop ? "corner" : "top"} />
+    </>
+  );
 }

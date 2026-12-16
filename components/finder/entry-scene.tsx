@@ -13,6 +13,7 @@ import { CalendarDays, LoaderCircle, Pencil, Trash2, Video } from "lucide-react"
 
 import { deleteEntryAction, saveEntryAction } from "@/app/actions";
 import { bus } from "./lib-bus";
+import { notify } from "./notify";
 import { NoteMarkdown } from "@/components/journal/note-markdown";
 import type { JournalEntry } from "@/lib/journal";
 import { getYouTubeThumbnail, getYouTubeVideoId } from "@/lib/youtube";
@@ -34,7 +35,7 @@ const dateFormat = new Intl.DateTimeFormat("en", { month: "long", day: "numeric"
 
 type Values = { title: string; youtubeUrl: string; topic: string; notesMarkdown: string };
 
-export function EntryScene({ mode: initialMode, entry, images, standalone }: { mode: SceneMode; entry?: JournalEntry; images: SceneImage[]; standalone: boolean }) {
+export function EntryScene({ mode: initialMode, entry, images, standalone, folder = null }: { mode: SceneMode; entry?: JournalEntry; images: SceneImage[]; standalone: boolean; folder?: { id: string; name: string } | null }) {
   const router = useRouter();
   const desktop = useIsDesktop();
   const [mode, setMode] = useState<SceneMode>(initialMode);
@@ -67,7 +68,7 @@ export function EntryScene({ mode: initialMode, entry, images, standalone }: { m
   const editing = mode !== "view";
   const dirty = editing && (values.title !== (entry?.title ?? "") || values.youtubeUrl !== (entry?.youtubeUrl ?? "") || values.topic !== (entry?.topic ?? "") || values.notesMarkdown !== (entry?.notesMarkdown ?? ""));
   const vid = getYouTubeVideoId(values.youtubeUrl);
-  const update = <K extends keyof Values>(k: K, v: Values[K]) => setValues(c => ({ ...c, [k]: v }));
+  const update = <K extends keyof Values>(k: K, v: Values[K]) => (setError(null), setValues(c => ({ ...c, [k]: v })));
 
   useLayoutEffect(() => {
     const el = frame.current;
@@ -120,25 +121,34 @@ export function EntryScene({ mode: initialMode, entry, images, standalone }: { m
 
   function save() {
     if (saving || closing.current || !values.title.trim() || !vid) return;
-    setError(null);
     setAlert(null);
+    // Mirror the server schema so a rejected form never closes the window and rolls back afterwards.
+    const invalid =
+      values.title.trim().length > 160 ? "The title can be at most 160 characters."
+      : !values.topic.trim() ? "A topic is required."
+      : values.topic.trim().length > 60 ? "The topic can be at most 60 characters."
+      : values.notesMarkdown.length > 50_000 ? "The notes are too long to save."
+      : null;
+    if (invalid) return setError(invalid);
+    setError(null);
     const vals = values;
     const ytId = getYouTubeVideoId(vals.youtubeUrl);
     if (!entry) {
       const tmp = `tmp-e-${Date.now().toString(36)}`;
-      bus.add({ id: tmp, title: vals.title.trim(), topic: vals.topic.trim(), youtubeId: ytId ?? "" });
+      bus.add({ id: tmp, title: vals.title.trim(), topic: vals.topic.trim(), youtubeId: ytId ?? "", folderId: folder?.id });
       void leave();
-      saveEntryAction(null, vals)
+      saveEntryAction(null, vals, folder?.id ?? null)
         .catch(() => ({ ok: false as const, error: "Something went wrong." }))
         .then(res => {
           if (res.ok && res.id) {
             bus.settle(tmp, res.id);
             try { sessionStorage.removeItem(DRAFT); } catch {}
             router.refresh();
+            notify.success("Entry Created", `“${vals.title.trim()}” was added to ${folder ? `“${folder.name}”` : "your library"}.`);
           } else {
             bus.drop(tmp);
             try { sessionStorage.setItem(DRAFT, JSON.stringify(vals)); } catch {}
-            bus.fail(`Could not save "${vals.title.trim()}": ${"error" in res && res.error ? res.error : "try again"}. Your draft is kept; open New Entry to continue.`);
+            notify.error("Couldn’t Create Entry", `${"error" in res && res.error ? res.error : "Please try again."} Your draft was kept. Open New Entry to continue.`);
           }
         });
       return;
@@ -171,7 +181,7 @@ export function EntryScene({ mode: initialMode, entry, images, standalone }: { m
         if (res.ok) router.refresh();
         else {
           bus.restore(id);
-          bus.fail(`Could not delete "${entry.title}": ${res.error ?? "try again"}.`);
+          notify.error("Couldn’t Delete Entry", `“${entry.title}” is still in your library. ${res.error ?? "Please try again."}`);
         }
       });
   }
@@ -299,6 +309,7 @@ export function EntryScene({ mode: initialMode, entry, images, standalone }: { m
               {vid ? <img src={getYouTubeThumbnail(vid)} alt="YouTube thumbnail preview" /> : <span><Video size={18} />No video yet</span>}
             </div>
           </div>
+          {!entry && folder ? <p className="fx-ew-hint">Will be added to the folder “{folder.name}”.</p> : null}
           <div className="fx-ew-sec">Notes</div>
           <div className="fx-ew-editor" data-nodrag>
             <Suspense fallback={<div style={{ minHeight: 380 }} />}>

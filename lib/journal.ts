@@ -112,18 +112,44 @@ export async function getImagesForEntry(ownerId: string, entryId: string) {
   return rows.map(({ image }) => image);
 }
 
+// Append after the folder's current last entry; evaluated inside the INSERT so concurrent writers cannot collide.
+function nextPosition(playlistId: string) {
+  return sql<number>`(select coalesce(max(${playlistEntries.position}), -1) + 1 from ${playlistEntries} where ${playlistEntries.playlistId} = ${playlistId})`;
+}
+
 export async function createEntry(
   ownerId: string,
-  input: z.infer<typeof entryInputSchema>
+  input: z.infer<typeof entryInputSchema>,
+  folderId: string | null = null
 ) {
   const parsed = entryInputSchema.parse(input);
   const youtubeId = ensureYouTubeUrl(parsed.youtubeUrl);
   const id = randomUUID();
-  const rows = await db
+  const insertEntry = db
     .insert(videoEntries)
     .values({ id, ownerId, ...parsed, youtubeId })
     .returning();
-  return rows[0];
+  if (!folderId) return (await insertEntry)[0];
+
+  if (!(await ownsPlaylist(ownerId, folderId)))
+    throw new Error("That folder was not found.");
+  // One transaction: the entry never exists unfiled if the folder placement fails.
+  try {
+    const [rows] = await db.batch([
+      insertEntry,
+      db.insert(playlistEntries).values({
+        playlistId: folderId,
+        entryId: id,
+        position: nextPosition(folderId),
+      }),
+    ]);
+    return rows[0];
+  } catch (error) {
+    // 23503: the folder was deleted after the ownership check; the batch rolled the entry back too.
+    if ((error as { code?: string; cause?: { code?: string } })?.code === "23503" || (error as { cause?: { code?: string } })?.cause?.code === "23503")
+      throw new Error("That folder was not found.");
+    throw error;
+  }
 }
 
 export async function updateEntry(
@@ -440,7 +466,7 @@ export async function placeEntry(
         .values({
           playlistId: toId,
           entryId,
-          position: sql`(select coalesce(max(${playlistEntries.position}), -1) + 1 from ${playlistEntries} where ${playlistEntries.playlistId} = ${toId})`,
+          position: nextPosition(toId),
         })
         .onConflictDoNothing()
     );

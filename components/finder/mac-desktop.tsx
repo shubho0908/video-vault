@@ -17,7 +17,7 @@ import { NotesApp } from "./notes-app";
 import { BatteryGlyph, BatteryPanel, ControlCenter, ControlGlyph, DatePanel, Dimmer, MenuClock, Popover, Spotlight, WifiGlyph, WifiPanel, useBattery, type Panel } from "./status";
 import { entryPreview } from "./entry-preview";
 import { ShortcutsOverlay } from "./shortcuts";
-import { thumb, type LibEntry, type Location, type useLibrary } from "./library";
+import { DEFAULT_FOLDER_NAME, newEntryHref, thumb, type LibEntry, type Location, type useLibrary } from "./library";
 
 type Lib = ReturnType<typeof useLibrary>;
 type Sel = { kind: "folder" | "entry"; id: string } | null;
@@ -115,7 +115,7 @@ function MenuList({ items, close }: { items: MenuItem[]; close: () => void }) {
 export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
   const router = useRouter();
   const { resolvedTheme, setTheme } = useTheme();
-  const { data, entriesIn, createFolder, renameFolder, deleteFolder, place } = lib;
+  const { data, entriesIn, createFolder, renameFolder, deleteFolder, place, folderServerId, folderParam, pendingFolder } = lib;
   const wm = useWindowManager();
   const [panel, setPanel] = useState<Panel>(null);
   const [menuX, setMenuX] = useState(0);
@@ -181,8 +181,15 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
     return m;
   }, [data.memberships]);
 
+  // New entries are created in the folder being viewed; All Videos and Unfiled create at the root.
+  const newEntryLink = newEntryHref(folderParam(loc));
+  const openNewEntry = () => {
+    if (!pendingFolder(loc)) return router.push(newEntryLink);
+    void folderServerId(loc).then(id => router.push(newEntryHref(id)));
+  };
+
   const newFolder = useCallback(async () => {
-    const id = await createFolder("untitled folder");
+    const id = await createFolder(DEFAULT_FOLDER_NAME);
     if (id) {
       if (!inRoot) go("all");
       setSel({ kind: "folder", id });
@@ -228,7 +235,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
       const itemFocused = (e.target as HTMLElement)?.matches(".fx-grid > .fx-item, .fx-list tbody tr");
       if (mod && e.key === "/") return (e.preventDefault(), setKeys(k => (k === "sheet" ? null : "sheet")));
       if (e.key === "Escape" && keys) return setKeys(null);
-      if (mod && !e.shiftKey && e.key.toLowerCase() === "n") return (e.preventDefault(), router.push("/entries/new"));
+      if (mod && !e.shiftKey && e.key.toLowerCase() === "n") return (e.preventDefault(), openNewEntry());
       if (mod && e.key === ",") return (e.preventDefault(), wm.launch("settings"));
       if (mod && e.key.toLowerCase() === "w") return (e.preventDefault(), void wm.close(wm.front));
       if (mod && e.key.toLowerCase() === "m") return (e.preventDefault(), void wm.minimize(wm.front));
@@ -298,7 +305,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
     File: [
       { label: "New Folder", keys: "⇧⌘N", run: newFolder },
       { label: "Open", keys: "⌘↓", disabled: !sel, run: openSel },
-      { label: "New Entry…", keys: "⌘N", run: () => router.push("/entries/new") },
+      { label: "New Entry…", keys: "⌘N", run: openNewEntry },
       "sep",
       { label: "Rename", keys: "↩", disabled: sel?.kind !== "folder", run: () => sel && setRenaming(sel.id) },
       { label: "Quick Look", keys: "Space", disabled: sel?.kind !== "entry", run: () => setQuick(data.entries.find(x => x.id === sel?.id) ?? null) },
@@ -459,7 +466,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
                 <button aria-label="as List" aria-pressed={view === "list"} onClick={() => setView("list")}><SFList /></button>
               </div>
               <button className="fx-pill fx-glass" aria-label="New Folder" onClick={newFolder}><SFFolderPlus /></button>
-              <Link href="/entries/new" className="fx-pill fx-glass" aria-label="New Entry" style={{ textDecoration: "none" }}><span className="fx-lbl">New Entry</span><span className="fx-plus" aria-hidden>+</span></Link>
+              <Link href={newEntryLink} onClick={e => pendingFolder(loc) && (e.preventDefault(), openNewEntry())} className="fx-pill fx-glass" aria-label="New Entry" style={{ textDecoration: "none" }}><span className="fx-lbl">New Entry</span><span className="fx-plus" aria-hidden>+</span></Link>
               <div className="fx-search-w" data-nodrag>
                 <SFSearch />
                 <input className="fx-search fx-glass" placeholder="Search" value={query} onChange={e => setQuery(e.target.value)} />
@@ -472,7 +479,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
               onContextMenu={e => {
                 if (e.target !== e.currentTarget) return;
                 e.preventDefault();
-                setCtx({ x: e.clientX, y: e.clientY, items: [{ label: "New Folder", keys: "⇧⌘N", run: newFolder }, { label: "New Entry…", run: () => router.push("/entries/new") }] });
+                setCtx({ x: e.clientX, y: e.clientY, items: [{ label: "New Folder", keys: "⇧⌘N", run: newFolder }, { label: "New Entry…", run: openNewEntry }] });
               }}
             >
               {!folders.length && !entries.length ? (
@@ -617,9 +624,6 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
             </div>
           </div>
         </div>
-      )}
-      {lib.error && (
-        <div className="fx-toast fx-glass" role="alert" onClick={lib.clearError}>{lib.error}</div>
       )}
     </div>
   );

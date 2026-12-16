@@ -281,3 +281,34 @@ it("sends drops to the library with the view they came from", () => {
   dropOn(sideRow("Library"));
   expect(move).toHaveBeenLastCalledWith("entry", null, "folder", false);
 });
+
+it("the Library desktop icon and sidebar row accept drops and send the video to the root (never the literal id 'root')", () => {
+  mountDesktop();
+  act(() => sideRow("One").click());
+  const icon = [...container.querySelectorAll(".fx-deskicons .fx-item")].find(el => el.textContent === "Library")!;
+  expect(dropOn(icon)).toEqual({ over: "true", after: null });
+  expect(move).toHaveBeenLastCalledWith("entry", null, "folder", false);
+  // Option/Alt means copy, which has no meaning for the root: it is treated as a plain move
+  dropOn(icon, { altKey: true });
+  expect(move).toHaveBeenLastCalledWith("entry", null, "folder", false);
+  dropOn(sideRow("Library"), { altKey: true });
+  expect(move).toHaveBeenLastCalledWith("entry", null, "folder", false);
+});
+
+it("Library stays a drop target while viewing search results at the root, where filed videos are shown", () => {
+  data.memberships = [{ playlistId: "folder", entryId: "entry" }];
+  try {
+    mountDesktop();
+    const search = container.querySelector<HTMLInputElement>(".fx-search")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "vid");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(names()).toEqual(["Video"]);
+    expect(dropOn(sideRow("Library"))).toEqual({ over: "true", after: null });
+    expect(move).toHaveBeenLastCalledWith("entry", null, "root", false);
+    expect(dropOn([...container.querySelectorAll(".fx-deskicons .fx-item")].find(el => el.textContent === "Library")!).over).toBe("true");
+  } finally {
+    data.memberships = [];
+  }
+});

@@ -37,15 +37,18 @@ const mark = (el: HTMLElement, on: boolean) => {
 };
 const clearDragUi = () => document.querySelectorAll<HTMLElement>("[data-drop],[data-dragging]").forEach(el => (delete el.dataset.drop, delete el.dataset.dragging));
 
-/** Handlers that make an element a drop target; `run` gets the dragged entry id and whether Option/Alt (copy) is held. */
-function dropTarget(accepts: boolean, run: (entryId: string, copy: boolean) => void) {
+/**
+ * Handlers that make an element a drop target; `run` gets the dragged entry id and whether Option/Alt (copy) is held.
+ * Pass `copyable: false` for targets where copying makes no sense (the Library root): they always show the move cursor.
+ */
+function dropTarget(accepts: boolean, run: (entryId: string, copy: boolean) => void, copyable = true) {
   if (!accepts) return {};
   return {
     onDragEnter: (e: React.DragEvent<HTMLElement>) => isEntryDrag(e) && (e.preventDefault(), mark(e.currentTarget, true)),
     onDragOver: (e: React.DragEvent<HTMLElement>) => {
       if (!isEntryDrag(e)) return;
       e.preventDefault();
-      e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+      e.dataTransfer.dropEffect = copyable && e.altKey ? "copy" : "move";
       if (e.currentTarget.dataset.drop !== "true") mark(e.currentTarget, true);
     },
     // Moving onto a child fires dragleave on the parent; only clear when the pointer really left the target.
@@ -56,7 +59,7 @@ function dropTarget(accepts: boolean, run: (entryId: string, copy: boolean) => v
       e.stopPropagation();
       mark(e.currentTarget, false);
       const id = e.dataTransfer.getData(DRAG);
-      if (id) run(id, e.altKey);
+      if (id) run(id, copyable && e.altKey);
     },
   };
 }
@@ -250,7 +253,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
   const moveTo = (entryId: string, toId: string | null, copy = false) => {
     if (move(entryId, toId, loc, copy) && !copy) setSel(s => (s?.kind === "entry" && s.id === entryId && isFolderLoc(loc) ? null : s));
   };
-  const dropOnFolder = useStable((entryId: string, folderId: string, copy: boolean) => moveTo(entryId, folderId, copy));
+  const dropOnFolder = useStable((entryId: string, folderId: string | null, copy: boolean) => moveTo(entryId, folderId, copy));
 
   useEffect(() => {
     let t: ReturnType<typeof setTimeout> | undefined;
@@ -468,8 +471,9 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
             <div>
               <div className="fx-side-h">Favorites</div>
               {(["root", "all"] as const).map(id => (
-                // Dropping on Library takes a video out of its folder(s) and back to the top level.
-                <button key={id} className="fx-side-row" aria-current={loc === id} onClick={() => go(id)} {...dropTarget(id === "root" && loc !== "root", eid => moveTo(eid, null))}>
+                // Dropping on Library takes a video out of its folder(s) and back to the top level. It is always a
+                // valid target: search results at the root include filed videos, and `move` ignores videos already there.
+                <button key={id} className="fx-side-row" aria-current={loc === id} onClick={() => go(id)} {...dropTarget(id === "root", eid => moveTo(eid, null), false)}>
                   {id === "root" ? <Library size={16} /> : <Layers size={16} />}
                   <span>{id === "root" ? "Library" : "All Videos"}</span>
                 </button>
@@ -686,13 +690,13 @@ const SearchGlyph = () => (
   </svg>
 );
 
-const DesktopIcons = memo(function DesktopIcons({ folders, onOpen, onDropEntry }: { folders: { id: string; name: string }[]; onOpen: (id: string) => void; onDropEntry: (entryId: string, folderId: string, copy: boolean) => void }) {
+const DesktopIcons = memo(function DesktopIcons({ folders, onOpen, onDropEntry }: { folders: { id: string; name: string }[]; onOpen: (id: string) => void; onDropEntry: (entryId: string, folderId: string | null, copy: boolean) => void }) {
   const [sel, setSel] = useState<string | null>(null);
   const list = [{ id: "root", name: "Library" }, ...folders.slice(0, 4)];
   return (
     <div className="fx-deskicons" onPointerDown={e => (e.stopPropagation(), setSel(null))}>
       {list.map(f => (
-        <div key={f.id} className="fx-item" role="button" tabIndex={0} aria-selected={sel === f.id} onPointerDown={e => (e.stopPropagation(), setSel(f.id))} onDoubleClick={() => onOpen(f.id)} onKeyDown={e => e.key === "Enter" && onOpen(f.id)} {...dropTarget(f.id !== "root", (eid, copy) => onDropEntry(eid, f.id, copy))}>
+        <div key={f.id} className="fx-item" role="button" tabIndex={0} aria-selected={sel === f.id} onPointerDown={e => (e.stopPropagation(), setSel(f.id))} onDoubleClick={() => onOpen(f.id)} onKeyDown={e => e.key === "Enter" && onOpen(f.id)} {...(f.id === "root" ? dropTarget(true, eid => onDropEntry(eid, null, false), false) : dropTarget(true, (eid, copy) => onDropEntry(eid, f.id, copy)))}>
           <div className="ic"><FolderIcon id={`d${f.id.slice(0, 6)}`} /></div>
           <span className="nm">{f.name}</span>
         </div>

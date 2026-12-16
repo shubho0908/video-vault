@@ -341,6 +341,14 @@ describe("moving between views (the Library is the root, All Videos is a flat co
     expect(place).toHaveBeenCalledWith({ entryId: "b", fromIds: [], toId: "f2" });
   });
 
+  it("a filed video found through search at the root can be sent back to the root", async () => {
+    const place = vi.fn(ok);
+    const get = mount(cmds(place));
+    await act(async () => void get().move("a", null, "root"));
+    expect(place).toHaveBeenCalledWith({ entryId: "a", fromIds: ["f1"], toId: null });
+    expect(get().entriesIn("root").map(e => e.id)).toEqual(["a", "b"]);
+  });
+
   it("from a folder view a move leaves only that folder; copy keeps every folder", async () => {
     const place = vi.fn(ok);
     const get = mountWith(twice, place);

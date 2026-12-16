@@ -125,7 +125,8 @@
 .fx-list th { text-align: left; font-weight: 500; font-size: 11px; color: var(--fx-label-2); padding: 4px 8px; border-bottom: 1px solid var(--fx-sep); }
 .fx-list td { vertical-align: middle; height: 24px; padding: 0 8px; white-space: nowrap; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .fx-list tbody tr:nth-child(even) { background: color-mix(in srgb, var(--fx-label) 4%, transparent); }
-.fx-list tbody tr[aria-selected="true"] { background: var(--fx-accent); color: #fff; }
+.fx-list tbody tr[aria-selected="true"], .fx-list tbody tr[data-drop="true"] { background: var(--fx-accent); color: #fff; }
+.fx-list tbody tr[data-dragging="true"] { opacity: 0.45; }
 .fx-status { height: 26px; flex: none; display: grid; place-items: center; font-size: 11px; color: var(--fx-label-2); border-top: 1px solid var(--fx-sep); }
 .fx-empty { height: 100%; display: grid; place-items: center; color: var(--fx-label-2); font-size: 15px; font-weight: 600; }
 .fx-dock { position: absolute; left: 50%; bottom: 8px; translate: -50% 0; display: flex; gap: 8px; padding: 7px; border-radius: 24px; z-index: 40; }

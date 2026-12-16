@@ -27,6 +27,47 @@ type MenuItem = { label: string; keys?: string; run?: () => void; disabled?: boo
 
 const DRAG = "application/x-vault-entry";
 
+// Drag feedback is written straight to the DOM: dragover fires ~20x/s and a React state update there would
+// re-render the whole window on every tick. Only drags that carry a vault entry are accepted, so files
+// dragged in from the OS neither highlight a folder nor show a drop cursor.
+const isEntryDrag = (e: React.DragEvent) => e.dataTransfer.types.includes(DRAG);
+const mark = (el: HTMLElement, on: boolean) => {
+  if (on) el.dataset.drop = "true";
+  else delete el.dataset.drop;
+};
+const clearDragUi = () => document.querySelectorAll<HTMLElement>("[data-drop],[data-dragging]").forEach(el => (delete el.dataset.drop, delete el.dataset.dragging));
+
+/** Handlers that make an element a drop target; `run` gets the dragged entry id and whether Option/Alt (copy) is held. */
+function dropTarget(accepts: boolean, run: (entryId: string, copy: boolean) => void) {
+  if (!accepts) return {};
+  return {
+    onDragEnter: (e: React.DragEvent<HTMLElement>) => isEntryDrag(e) && (e.preventDefault(), mark(e.currentTarget, true)),
+    onDragOver: (e: React.DragEvent<HTMLElement>) => {
+      if (!isEntryDrag(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+      if (e.currentTarget.dataset.drop !== "true") mark(e.currentTarget, true);
+    },
+    // Moving onto a child fires dragleave on the parent; only clear when the pointer really left the target.
+    onDragLeave: (e: React.DragEvent<HTMLElement>) => e.currentTarget.contains(e.relatedTarget as Node | null) || mark(e.currentTarget, false),
+    onDrop: (e: React.DragEvent<HTMLElement>) => {
+      if (!isEntryDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      mark(e.currentTarget, false);
+      const id = e.dataTransfer.getData(DRAG);
+      if (id) run(id, e.altKey);
+    },
+  };
+}
+const startDrag = (id: string, e: React.DragEvent<HTMLElement>) => {
+  e.dataTransfer.setData(DRAG, id);
+  e.dataTransfer.effectAllowed = "copyMove";
+  // Dim the source only after the browser has captured the drag image, so the ghost is not translucent.
+  const el = e.currentTarget;
+  setTimeout(() => (el.dataset.dragging = "true"), 0);
+};
+
 function useStable<A extends unknown[], R>(fn: (...a: A) => R): (...a: A) => R {
   const ref = useRef(fn);
   useLayoutEffect(() => void (ref.current = fn));
@@ -41,24 +82,20 @@ type TileActions = {
   select: (id: string) => void;
   open: (id: string) => void;
   menu: (id: string, x: number, y: number) => void;
-  dragStart: (id: string, dt: DataTransfer) => void;
-  dragEnd: () => void;
-  rowDrag: (id: string, dt: DataTransfer) => void;
 };
 type ActRef = { current: TileActions };
 
-const EntryTile = memo(function EntryTile({ e, selected, dragging, act }: { e: LibEntry; selected: boolean; dragging: boolean; act: ActRef }) {
+const EntryTile = memo(function EntryTile({ e, selected, act }: { e: LibEntry; selected: boolean; act: ActRef }) {
   return (
     <div
       role="option"
       aria-selected={selected}
       className="fx-item"
-      data-dragging={dragging}
       draggable
       tabIndex={0}
       onFocus={() => act.current.focus(e.id)}
-      onDragStart={ev => act.current.dragStart(e.id, ev.dataTransfer)}
-      onDragEnd={() => act.current.dragEnd()}
+      onDragStart={ev => startDrag(e.id, ev)}
+      onDragEnd={clearDragUi}
       onPointerDown={ev => (ev.stopPropagation(), act.current.select(e.id))}
       onDoubleClick={() => act.current.open(e.id)}
       onContextMenu={ev => (ev.preventDefault(), ev.stopPropagation(), act.current.menu(e.id, ev.clientX, ev.clientY))}
@@ -76,7 +113,8 @@ const EntryRow = memo(function EntryRow({ e, selected, act }: { e: LibEntry; sel
       aria-selected={selected}
       draggable
       onFocus={() => act.current.focus(e.id)}
-      onDragStart={ev => act.current.rowDrag(e.id, ev.dataTransfer)}
+      onDragStart={ev => startDrag(e.id, ev)}
+      onDragEnd={clearDragUi}
       onPointerDown={() => act.current.select(e.id)}
       onDoubleClick={() => act.current.open(e.id)}
     >
@@ -135,8 +173,6 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
   const [view, setView] = useState<"icons" | "list">("icons");
   const [sel, setSel] = useState<Sel>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [drop, setDrop] = useState<string | null>(null);
-  const [dragId, setDragId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [menuBar, setMenuBar] = useState<string | null>(null);
   const [ctx, setCtx] = useState<Menu>(null);
@@ -211,8 +247,11 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
 
   const moveTo = (entryId: string, toId: string | null, copy = false) => {
     const from = loc !== "all" && loc !== "unfiled" ? loc : null;
+    // Dropping where the entry already is (or removing from a folder it is not in) changes nothing: skip the request.
+    if (toId ? data.memberships.some(m => m.playlistId === toId && m.entryId === entryId) && (copy || !from || from === toId) : !from) return;
     place(entryId, copy ? null : from, toId);
   };
+  const dropOnFolder = useStable((entryId: string, folderId: string, copy: boolean) => moveTo(entryId, folderId, copy));
 
   useEffect(() => {
     let t: ReturnType<typeof setTimeout> | undefined;
@@ -268,6 +307,12 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
     return () => window.removeEventListener("keydown", f);
   }, []);
 
+  useEffect(() => {
+    window.addEventListener("dragend", clearDragUi, true);
+    window.addEventListener("drop", clearDragUi, true);
+    return () => (window.removeEventListener("dragend", clearDragUi, true), window.removeEventListener("drop", clearDragUi, true));
+  }, []);
+
   const act = useRef<TileActions>(null!);
   useEffect(() => {
     act.current = {
@@ -275,9 +320,6 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
       select: id => (setSel({ kind: "entry", id }), id.startsWith("tmp-e-") || router.prefetch(`/entries/${id}`)),
       open: id => openEntry(id),
       menu: (id, x, y) => (setSel({ kind: "entry", id }), setCtx({ x, y, items: itemMenu({ kind: "entry", id }) })),
-      dragStart: (id, dt) => (dt.setData(DRAG, id), (dt.effectAllowed = "copyMove"), setDragId(id)),
-      dragEnd: () => setDragId(null),
-      rowDrag: (id, dt) => dt.setData(DRAG, id),
     };
   });
 
@@ -378,7 +420,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
   return (
     <div className="fx fx-desktop" onPointerDown={e => (setMenuBar(null), setCtx(null), setPanel(null), (e.target as HTMLElement).closest(".fx-window,.fx-dock") || wm.focus("finder"))}>
       <WallLayer kind="mac" />
-      <DesktopIcons folders={data.folders} onOpen={openDesktopFolder} />
+      <DesktopIcons folders={data.folders} onOpen={openDesktopFolder} onDropEntry={dropOnFolder} />
       <div className="fx-menubar" onPointerDown={e => e.stopPropagation()}>
         <div>
           <button className="fx-mb-item" data-open={menuBar === "\u0000apple"} onClick={e => pick(menuBar === "\u0000apple" ? null : "\u0000apple", e)} onPointerEnter={e => menuBar && pick("\u0000apple", e)} aria-label="Apple menu"><AppleGlyph /></button>
@@ -428,7 +470,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
             <div>
               <div className="fx-side-h">Favorites</div>
               {(["all", "unfiled"] as const).map(id => (
-                <button key={id} className="fx-side-row" aria-current={loc === id} onClick={() => go(id)}>
+                <button key={id} className="fx-side-row" aria-current={loc === id} onClick={() => go(id)} {...dropTarget(id === "unfiled" && loc !== "all" && loc !== "unfiled", eid => moveTo(eid, null))}>
                   {id === "all" ? <Layers size={16} /> : <Inbox size={16} />}
                   <span>{id === "all" ? "All Videos" : "Unfiled"}</span>
                 </button>
@@ -441,16 +483,8 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
                   key={f.id}
                   className="fx-side-row"
                   aria-current={loc === f.id}
-                  data-drop={drop === `s${f.id}`}
                   onClick={() => go(f.id)}
-                  onDragOver={e => (e.preventDefault(), setDrop(`s${f.id}`))}
-                  onDragLeave={() => setDrop(null)}
-                  onDrop={e => {
-                    e.preventDefault();
-                    setDrop(null);
-                    const id = e.dataTransfer.getData(DRAG);
-                    if (id) moveTo(id, f.id, e.altKey);
-                  }}
+                  {...dropTarget(true, (eid, copy) => moveTo(eid, f.id, copy))}
                 >
                   <SmallFolder />
                   <span>{f.name}</span>
@@ -500,20 +534,12 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
                         role="option"
                         aria-selected={s}
                         className="fx-item"
-                        data-drop={drop === f.id}
                         tabIndex={0}
                         onFocus={() => (wm.focus("finder"), setSel({ kind: "folder", id: f.id }))}
                         onPointerDown={e => (e.stopPropagation(), setSel({ kind: "folder", id: f.id }))}
                         onDoubleClick={() => go(f.id)}
                         onContextMenu={e => (e.preventDefault(), e.stopPropagation(), setSel({ kind: "folder", id: f.id }), setCtx({ x: e.clientX, y: e.clientY, items: itemMenu({ kind: "folder", id: f.id }) }))}
-                        onDragOver={e => (e.preventDefault(), setDrop(f.id))}
-                        onDragLeave={() => setDrop(null)}
-                        onDrop={e => {
-                          e.preventDefault();
-                          setDrop(null);
-                          const id = e.dataTransfer.getData(DRAG);
-                          if (id) moveTo(id, f.id, e.altKey);
-                        }}
+                        {...dropTarget(true, (eid, copy) => moveTo(eid, f.id, copy))}
                       >
                         <div className="ic"><FolderIcon id={`g${f.id.slice(0, 6)}`} /></div>
                         {renaming === f.id ? (
@@ -525,7 +551,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
                     );
                   })}
                   {entries.map(e => (
-                    <EntryTile key={e.id} e={e} selected={sel?.kind === "entry" && sel.id === e.id} dragging={dragId === e.id} act={act} />
+                    <EntryTile key={e.id} e={e} selected={sel?.kind === "entry" && sel.id === e.id} act={act} />
                   ))}
                 </div>
               ) : (
@@ -533,7 +559,7 @@ export function MacDesktop({ lib, userName }: { lib: Lib; userName: string }) {
                   <thead><tr><th style={{ width: "58%" }}>Name</th><th>Kind</th><th style={{ width: 80 }}>Items</th></tr></thead>
                   <tbody>
                     {folders.map(f => (
-                      <tr key={f.id} tabIndex={0} onFocus={() => (wm.focus("finder"), setSel({ kind: "folder", id: f.id }))} aria-selected={sel?.kind === "folder" && sel.id === f.id} onPointerDown={() => setSel({ kind: "folder", id: f.id })} onDoubleClick={() => go(f.id)}>
+                      <tr key={f.id} tabIndex={0} onFocus={() => (wm.focus("finder"), setSel({ kind: "folder", id: f.id }))} aria-selected={sel?.kind === "folder" && sel.id === f.id} onPointerDown={() => setSel({ kind: "folder", id: f.id })} onDoubleClick={() => go(f.id)} {...dropTarget(true, (eid, copy) => moveTo(eid, f.id, copy))}>
                         <td><span><SmallFolder size={16} />{renaming === f.id ? <RenameField initial={f.name} done={n => (setRenaming(null), n && n !== f.name && renameFolder(f.id, n))} /> : f.name}</span></td>
                         <td>Folder</td><td>{counts.get(f.id) ?? 0}</td>
                       </tr>
@@ -661,13 +687,13 @@ const SearchGlyph = () => (
   </svg>
 );
 
-const DesktopIcons = memo(function DesktopIcons({ folders, onOpen }: { folders: { id: string; name: string }[]; onOpen: (id: string) => void }) {
+const DesktopIcons = memo(function DesktopIcons({ folders, onOpen, onDropEntry }: { folders: { id: string; name: string }[]; onOpen: (id: string) => void; onDropEntry: (entryId: string, folderId: string, copy: boolean) => void }) {
   const [sel, setSel] = useState<string | null>(null);
   const list = [{ id: "all", name: "All Videos" }, ...folders.slice(0, 4)];
   return (
     <div className="fx-deskicons" onPointerDown={e => (e.stopPropagation(), setSel(null))}>
       {list.map(f => (
-        <div key={f.id} className="fx-item" role="button" tabIndex={0} aria-selected={sel === f.id} onPointerDown={e => (e.stopPropagation(), setSel(f.id))} onDoubleClick={() => onOpen(f.id)} onKeyDown={e => e.key === "Enter" && onOpen(f.id)}>
+        <div key={f.id} className="fx-item" role="button" tabIndex={0} aria-selected={sel === f.id} onPointerDown={e => (e.stopPropagation(), setSel(f.id))} onDoubleClick={() => onOpen(f.id)} onKeyDown={e => e.key === "Enter" && onOpen(f.id)} {...dropTarget(f.id !== "all", (eid, copy) => onDropEntry(eid, f.id, copy))}>
           <div className="ic"><FolderIcon id={`d${f.id.slice(0, 6)}`} /></div>
           <span className="nm">{f.name}</span>
         </div>

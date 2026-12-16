@@ -27,6 +27,7 @@ let container: HTMLDivElement;
 let frames: Map<number, FrameRequestCallback>;
 let frameId: number;
 const renameFolder = vi.fn();
+const place = vi.fn();
 const data = {
   entries: [
     { id: "entry", title: "Video", topic: "React", youtubeId: "dQw4w9WgXcQ" },
@@ -79,7 +80,7 @@ function mountDesktop() {
     renameFolder,
     createFolder: vi.fn(),
     deleteFolder: vi.fn(),
-    place: vi.fn(),
+    place,
     folderParam: (loc: string) => (loc === "all" || loc === "unfiled" ? null : loc),
     pendingFolder: () => false,
     folderServerId: vi.fn(),
@@ -186,4 +187,55 @@ it("creates new entries in the folder being viewed and at the root otherwise", (
   expect(link().getAttribute("href")).toBe("/entries/new?folder=folder");
   key(document.body, "n", true);
   expect(push).toHaveBeenLastCalledWith("/entries/new?folder=folder");
+});
+
+const DRAG = "application/x-vault-entry";
+function dropOn(target: Element, { id = "entry", types = [DRAG], altKey = false } = {}) {
+  const make = (type: string) => {
+    const e = new Event(type, { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown; altKey: boolean };
+    e.dataTransfer = { types, getData: (t: string) => (t === DRAG ? id : ""), dropEffect: "none" };
+    e.altKey = altKey;
+    return e;
+  };
+  act(() => {
+    for (const type of ["dragenter", "dragover"]) target.dispatchEvent(make(type));
+  });
+  const over = target.getAttribute("data-drop");
+  act(() => void target.dispatchEvent(make("drop")));
+  return { over, after: target.getAttribute("data-drop") };
+}
+
+it("accepts an entry dropped on a desktop folder icon, a sidebar folder and a list-view folder row", () => {
+  mountDesktop();
+  const icon = [...container.querySelectorAll(".fx-deskicons .fx-item")].find(el => el.textContent === "One")!;
+  expect(dropOn(icon)).toEqual({ over: "true", after: null });
+  expect(place).toHaveBeenLastCalledWith("entry", null, "folder");
+
+  const side = [...container.querySelectorAll(".fx-side-row")].find(el => el.textContent === "One")!;
+  dropOn(side);
+  expect(place).toHaveBeenCalledTimes(2);
+
+  act(() => button("as List").click());
+  const row = [...container.querySelectorAll(".fx-list tbody tr")].find(el => el.textContent?.startsWith("One"))!;
+  dropOn(row, { altKey: true });
+  expect(place).toHaveBeenCalledTimes(3);
+});
+
+it("ignores drags that are not vault entries (e.g. files from the OS) and never highlights for them", () => {
+  mountDesktop();
+  const icon = [...container.querySelectorAll(".fx-deskicons .fx-item")].find(el => el.textContent === "One")!;
+  expect(dropOn(icon, { types: ["Files"] })).toEqual({ over: null, after: null });
+  expect(place).not.toHaveBeenCalled();
+});
+
+it("does not send a request when dropping an entry on the folder it is already in", () => {
+  data.memberships = [{ playlistId: "folder", entryId: "entry" }] as never;
+  try {
+    mountDesktop();
+    const icon = [...container.querySelectorAll(".fx-deskicons .fx-item")].find(el => el.textContent === "One")!;
+    dropOn(icon);
+    expect(place).not.toHaveBeenCalled();
+  } finally {
+    data.memberships = [];
+  }
 });

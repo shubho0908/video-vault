@@ -434,27 +434,36 @@ export async function listMemberships(ownerId: string) {
     .orderBy(playlistEntries.playlistId, playlistEntries.position);
 }
 
+export const placementInputSchema = z.object({
+  entryId: z.string().uuid(),
+  // Folders the entry is taken out of; several at once when a move starts from a view that is not a single folder.
+  fromIds: z.array(z.string().uuid()).max(100).default([]),
+  toId: z.string().uuid().nullable(),
+});
+
+/** Move an entry out of `fromIds` and into `toId` (null = back to the Library root), atomically. */
 export async function placeEntry(
   ownerId: string,
-  input: { entryId: string; fromId: string | null; toId: string | null }
+  input: z.input<typeof placementInputSchema>
 ) {
-  const { entryId, fromId, toId } = input;
+  const { entryId, fromIds: rawFrom, toId } = placementInputSchema.parse(input);
+  const fromIds = [...new Set(rawFrom)].filter(id => id !== toId);
   const [entry, ...folders] = await Promise.all([
     ownsEntry(ownerId, entryId),
-    ...[fromId, toId].map(id => (id ? ownsPlaylist(ownerId, id) : true)),
+    ...[...fromIds, toId].map(id => (id ? ownsPlaylist(ownerId, id) : true)),
   ]);
   if (!entry) throw new Error("That journal entry was not found.");
   if (folders.some(folder => !folder))
     throw new Error("That playlist was not found.");
 
   const steps = [];
-  if (fromId && fromId !== toId)
+  if (fromIds.length)
     steps.push(
       db
         .delete(playlistEntries)
         .where(
           and(
-            eq(playlistEntries.playlistId, fromId),
+            inArray(playlistEntries.playlistId, fromIds),
             eq(playlistEntries.entryId, entryId)
           )
         )

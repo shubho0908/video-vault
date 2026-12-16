@@ -8,7 +8,7 @@ import { ChevronLeft, ChevronRight, FolderPlus, Inbox, Layers, Plus } from "luci
 import { SmallFolder } from "./icons";
 import { entryPreview } from "./entry-preview";
 import { bus } from "./lib-bus";
-import { newEntryHref, thumb, type LibEntry, type Location, type useLibrary } from "./library";
+import { isFolderLoc, newEntryHref, thumb, type LibEntry, type Location, type useLibrary } from "./library";
 
 type Lib = ReturnType<typeof useLibrary>;
 type Sheet = { kind: "new" } | { kind: "rename"; id: string } | { kind: "entry"; entry: LibEntry } | null;
@@ -61,7 +61,7 @@ function BottomSheet({ children, close }: { children: React.ReactNode; close: ()
 }
 
 export function IosLibrary({ lib }: { lib: Lib }) {
-  const { data, entriesIn, createFolder, renameFolder, deleteFolder, place, folderServerId, folderParam, pendingFolder } = lib;
+  const { data, entriesIn, createFolder, renameFolder, deleteFolder, move, folderServerId, folderParam, pendingFolder } = lib;
   const router = useRouter();
   const [stack, setStack] = useState<Location[]>([]);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -109,14 +109,14 @@ export function IosLibrary({ lib }: { lib: Lib }) {
       </div>
     ));
 
-  const folderLoc = loc && loc !== "all" && loc !== "unfiled" ? loc : null;
+  const folderLoc = isFolderLoc(loc) ? loc : null;
   const newEntryLink = (target: Location | null) => newEntryHref(target ? folderParam(target) : null);
   const newEntryClick = (target: Location | null) => (e: React.MouseEvent) => {
     if (!target || !pendingFolder(target)) return;
     e.preventDefault();
     void folderServerId(target).then(id => router.push(newEntryHref(id)));
   };
-  const title = !loc ? (tab === "library" ? "Library" : "Unfiled") : loc === "unfiled" ? "Unfiled" : data.folders.find(f => f.id === loc)?.name ?? "Folder";
+  const title = !loc ? (tab === "library" ? "Library" : "Unfiled") : loc === "unfiled" ? "Unfiled" : loc === "all" ? "All Videos" : data.folders.find(f => f.id === loc)?.name ?? "Folder";
 
   return (
     <div className="fx fx-ios">
@@ -186,11 +186,11 @@ export function IosLibrary({ lib }: { lib: Lib }) {
           <h3>{sheet.entry.title}</h3>
           <div className="fx-ios-group" style={{ background: "transparent" }}>
             {data.folders.map(f => (
-              <button key={f.id} className="fx-ios-row" onClick={() => { place(sheet.entry.id, folderLoc, f.id); setSheet(null); }}>
+              <button key={f.id} className="fx-ios-row" onClick={() => { move(sheet.entry.id, f.id, loc ?? "all"); setSheet(null); }}>
                 <SmallFolder size={22} />Move to {f.name}
               </button>
             ))}
-            {folderLoc && <button className="fx-ios-row" onClick={() => { place(sheet.entry.id, folderLoc, null); setSheet(null); }}>Remove from Folder</button>}
+            {data.memberships.some(m => m.entryId === sheet.entry.id) && <button className="fx-ios-row" onClick={() => { move(sheet.entry.id, null, loc ?? "all"); setSheet(null); }}>Remove from Folder</button>}
           </div>
           <button className="fx-ios-act sec" onClick={() => setSheet(null)}>Cancel</button>
         </BottomSheet>

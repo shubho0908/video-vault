@@ -28,12 +28,13 @@ let frames: Map<number, FrameRequestCallback>;
 let frameId: number;
 const renameFolder = vi.fn();
 const place = vi.fn();
+const move = vi.fn(() => true);
 const data = {
   entries: [
     { id: "entry", title: "Video", topic: "React", youtubeId: "dQw4w9WgXcQ" },
   ],
-  folders: [{ id: "folder", name: "One" }],
-  memberships: [],
+  folders: [{ id: "folder", name: "One" }, { id: "other", name: "Two" }],
+  memberships: [] as { playlistId: string; entryId: string }[],
 };
 
 beforeEach(() => {
@@ -76,12 +77,18 @@ function key(target: HTMLElement, key: string, ctrlKey = false) {
 function mountDesktop() {
   const lib = {
     data,
-    entriesIn: () => data.entries,
+    entriesIn: (loc: string) => {
+      const filed = (id: string) => data.memberships.some(m => m.entryId === id);
+      if (loc === "all") return data.entries;
+      if (loc === "root" || loc === "unfiled") return data.entries.filter(e => !filed(e.id));
+      return data.entries.filter(e => data.memberships.some(m => m.playlistId === loc && m.entryId === e.id));
+    },
     renameFolder,
     createFolder: vi.fn(),
     deleteFolder: vi.fn(),
     place,
-    folderParam: (loc: string) => (loc === "all" || loc === "unfiled" ? null : loc),
+    move,
+    folderParam: (loc: string) => (["root", "all", "unfiled"].includes(loc) ? null : loc),
     pendingFolder: () => false,
     folderServerId: vi.fn(),
     error: null,
@@ -99,7 +106,7 @@ it.each(["icons", "list"])(
     const items = container.querySelectorAll<HTMLElement>(
       view === "list" ? ".fx-list tbody tr" : ".fx-grid [role=option]"
     );
-    const entry = items[1];
+    const entry = items[items.length - 1];
     act(() => entry.focus());
     expect(entry.getAttribute("aria-selected")).toBe("true");
     key(entry, "ArrowDown", true);
@@ -209,33 +216,68 @@ it("accepts an entry dropped on a desktop folder icon, a sidebar folder and a li
   mountDesktop();
   const icon = [...container.querySelectorAll(".fx-deskicons .fx-item")].find(el => el.textContent === "One")!;
   expect(dropOn(icon)).toEqual({ over: "true", after: null });
-  expect(place).toHaveBeenLastCalledWith("entry", null, "folder");
+  expect(move).toHaveBeenLastCalledWith("entry", "folder", "root", false);
 
   const side = [...container.querySelectorAll(".fx-side-row")].find(el => el.textContent === "One")!;
   dropOn(side);
-  expect(place).toHaveBeenCalledTimes(2);
+  expect(move).toHaveBeenCalledTimes(2);
 
   act(() => button("as List").click());
   const row = [...container.querySelectorAll(".fx-list tbody tr")].find(el => el.textContent?.startsWith("One"))!;
   dropOn(row, { altKey: true });
-  expect(place).toHaveBeenCalledTimes(3);
+  expect(move).toHaveBeenLastCalledWith("entry", "folder", "root", true);
 });
 
 it("ignores drags that are not vault entries (e.g. files from the OS) and never highlights for them", () => {
   mountDesktop();
   const icon = [...container.querySelectorAll(".fx-deskicons .fx-item")].find(el => el.textContent === "One")!;
   expect(dropOn(icon, { types: ["Files"] })).toEqual({ over: null, after: null });
-  expect(place).not.toHaveBeenCalled();
+  expect(move).not.toHaveBeenCalled();
 });
 
-it("does not send a request when dropping an entry on the folder it is already in", () => {
-  data.memberships = [{ playlistId: "folder", entryId: "entry" }] as never;
+
+const names = () => [...container.querySelectorAll(".fx-grid .fx-item")].map(el => el.textContent);
+const sideRow = (label: string) => [...container.querySelectorAll<HTMLElement>(".fx-side-row")].find(el => el.textContent === label)!;
+
+it("shows only unfiled videos at the Library root; a filed video lives in its folder and in All Videos", () => {
+  data.memberships = [{ playlistId: "folder", entryId: "entry" }];
   try {
     mountDesktop();
-    const icon = [...container.querySelectorAll(".fx-deskicons .fx-item")].find(el => el.textContent === "One")!;
-    dropOn(icon);
-    expect(place).not.toHaveBeenCalled();
+    expect(names()).toEqual(["One", "Two"]);
+    act(() => sideRow("All Videos").click());
+    expect(names()).toEqual(["Video"]);
+    act(() => sideRow("One").click());
+    expect(names()).toEqual(["Video"]);
+    act(() => sideRow("Library").click());
+    expect(names()).toEqual(["One", "Two"]);
   } finally {
     data.memberships = [];
   }
+});
+
+it("searching the Library finds videos filed in folders too", () => {
+  data.memberships = [{ playlistId: "folder", entryId: "entry" }];
+  try {
+    mountDesktop();
+    const search = container.querySelector<HTMLInputElement>(".fx-search")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "vid");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(names()).toEqual(["Video"]);
+  } finally {
+    data.memberships = [];
+  }
+});
+
+
+
+it("sends drops to the library with the view they came from", () => {
+  mountDesktop();
+  act(() => sideRow("All Videos").click());
+  dropOn([...container.querySelectorAll(".fx-deskicons .fx-item")].find(el => el.textContent === "Two")!);
+  expect(move).toHaveBeenLastCalledWith("entry", "other", "all", false);
+  act(() => sideRow("One").click());
+  dropOn(sideRow("Library"));
+  expect(move).toHaveBeenLastCalledWith("entry", null, "folder", false);
 });

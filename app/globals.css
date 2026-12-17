@@ -170,6 +170,9 @@ html {
 }
 
 .markdown-body {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   color: var(--card-foreground);
   font-size: 0.975rem;
   line-height: 1.75;

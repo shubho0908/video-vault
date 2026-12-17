@@ -868,7 +868,7 @@ export function MarkdownEditor({
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border border-input bg-background shadow-xs">
+    <div className="min-w-0 max-w-full overflow-hidden rounded-lg border border-input bg-background shadow-xs">
       <EditorToolbar
         entryId={entryId}
         uploading={uploading}
@@ -943,7 +943,7 @@ export function MarkdownEditor({
             onDragLeave={() => setDragging(false)}
             onDrop={handleDrop}
             placeholder={placeholder}
-            className={`block w-full resize-y border-0 bg-transparent px-4 py-4 font-mono text-[13px] leading-6 outline-none placeholder:text-muted-foreground/75 sm:px-5 ${minHeightClassName} ${dragging ? "bg-primary/5 ring-2 ring-inset ring-primary/40" : ""}`}
+            className={`block w-full max-w-full resize-y whitespace-pre-wrap break-words [overflow-wrap:anywhere] border-0 bg-transparent px-4 py-4 font-mono text-[13px] leading-6 outline-none placeholder:text-muted-foreground/75 sm:px-5 ${minHeightClassName} ${dragging ? "bg-primary/5 ring-2 ring-inset ring-primary/40" : ""}`}
           />
           {dragging ? (
             <div className="pointer-events-none absolute inset-0 grid place-items-center border-2 border-dashed border-primary bg-primary/5 text-sm font-medium text-primary">
@@ -985,7 +985,7 @@ export function MarkdownEditor({
           ) : null}
         </div>
       ) : (
-        <div className={`${minHeightClassName} px-4 py-4 sm:px-5`}>
+        <div className={`${minHeightClassName} min-w-0 max-w-full overflow-x-hidden px-4 py-4 sm:px-5`}>
           <NoteMarkdown
             markdown={value}
             images={availableImages}

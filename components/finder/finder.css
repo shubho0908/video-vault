@@ -538,7 +538,8 @@
 .fx-ew-imgs img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; }
 .fx-ew-imgs figcaption { padding: 6px 10px; font-size: 12px; color: var(--fx-label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fx-ew-empty { font-size: 13px; color: var(--fx-label-2); padding: 18px 12px; text-align: center; border-radius: 12px; background: var(--fx-sel-icon); }
-.fx-ew-form { display: grid; gap: 4px; }
+.fx-ew-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.fx-ew-form > *, .fx-ew-body, .fx-ew-editor, .fx-ew-images, .fx-ew-top, .fx-ew-group { min-width: 0; max-width: 100%; }
 .fx-ew-group { border-radius: 12px; background: var(--fx-sel-icon); overflow: hidden; }
 .fx-ew-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 14px; }
 .fx-ew-row + .fx-ew-row { box-shadow: inset 0 .5px 0 var(--fx-sep); }
@@ -805,7 +806,9 @@
 .fx-ew-group > .fx-ew-row:first-child:focus-within { border-radius: 12px 12px 0 0; }
 .fx-ew-group > .fx-ew-row:last-child:focus-within { border-radius: 0 0 12px 12px; }
 .fx-ew-group > .fx-ew-row:only-child:focus-within { border-radius: 12px; }
-.fx-ew-notes .markdown-body, .fx-ew-main { min-width: 0; overflow-wrap: anywhere; }
+.fx-ew-notes .markdown-body, .fx-ew-main, .fx-ew-side, .fx-ew-notes { min-width: 0; overflow-wrap: anywhere; }
+.fx-ew-editor .markdown-body { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.fx-ew-editor textarea { width: 100%; max-width: 100%; box-sizing: border-box; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow-x: hidden; }
 .fx-ew-notes .markdown-body pre, .fx-ew-notes .markdown-body table { max-width: 100%; overflow-x: auto; display: block; }
 .fx-ew-notes .markdown-body img, .fx-ew-notes .markdown-body video { max-width: 100%; height: auto; }
 

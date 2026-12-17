@@ -139,7 +139,7 @@
 .fx-ql iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; background: #000; }
 .fx-sheet-back { position: absolute; inset: 0; z-index: 70; background: rgba(0,0,0,.2); display: grid; place-items: start center; padding-top: 10vh; animation: fx-fade .2s both; }
 .fx-sheet { width: 300px; padding: 18px; border-radius: 22px; text-align: center; animation: fx-pop .3s cubic-bezier(.2,.9,.3,1) both; }
-.fx-btn { height: 28px; padding: 0 14px; border-radius: 14px; background: var(--fx-sel-icon); }
+.fx-btn { height: 28px; padding: 0 14px; border-radius: 14px; background: var(--fx-sel-icon); display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; flex: none; }
 .fx-btn.primary { background: var(--fx-accent); color: #fff; }
 @keyframes fx-fade { from { opacity: 0; } to { opacity: 1; } }
 
